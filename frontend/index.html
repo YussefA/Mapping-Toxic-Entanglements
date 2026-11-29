@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mapping Toxic Entanglements</title>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<style>
+  :root {
+    --paper: #f6f3ee; --ink: #1d1d1b; --muted: #6b6760; --rule: #d9d3c9;
+    --accent: #b5452f; --accent-soft: #f3ddd6; --panel: #fbfaf7;
+    --serif: "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--paper); color: var(--ink); font-family: var(--sans); }
+  body { display: grid; grid-template-rows: auto 1fr auto; height: 100vh; }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 12px 20px; border-bottom: 1px solid var(--rule); flex-wrap: wrap; }
+  header h1 { font-family: var(--serif); font-size: 22px; font-weight: 600; margin: 0; letter-spacing: .2px; }
+  header .sub { color: var(--muted); font-size: 13px; }
+  .toggle { margin-left: auto; display: inline-flex; border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; }
+  .toggle button { font: 13px var(--sans); padding: 6px 12px; border: 0; background: transparent; color: var(--ink); cursor: pointer; }
+  .toggle button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+  main { display: grid; grid-template-columns: 1fr 400px; min-height: 0; }
+  #map { position: relative; min-height: 0; }
+  #map .fallback { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); padding: 24px; text-align: center; font-size: 14px; }
+  .legend { position: absolute; left: 12px; bottom: 12px; background: rgba(251,250,247,.94); border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; font-size: 12px; z-index: 2; max-width: 260px; }
+  .legend .row { display: flex; align-items: center; gap: 8px; margin: 3px 0; }
+  .legend .sw { width: 12px; height: 12px; border-radius: 50%; border: 1px solid rgba(0,0,0,.25); flex: none; }
+  .legend .ln { width: 18px; height: 0; border-top: 2px solid var(--muted); flex: none; }
+  aside { border-left: 1px solid var(--rule); background: var(--panel); overflow-y: auto; min-height: 0; }
+  .panel-head { position: sticky; top: 0; background: var(--panel); padding: 14px 16px 10px; border-bottom: 1px solid var(--rule); z-index: 1; }
+  .panel-head h2 { font-family: var(--serif); font-size: 18px; margin: 0 0 2px; }
+  .panel-head .count { color: var(--muted); font-size: 12px; }
+  .panel-head button { float: right; font: 12px var(--sans); border: 1px solid var(--rule); background: #fff; border-radius: 4px; padding: 3px 8px; cursor: pointer; }
+  .card { padding: 14px 16px; border-bottom: 1px solid var(--rule); }
+  .card.focus { background: var(--accent-soft); }
+  .card .meta { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .card h3 { font-family: var(--serif); font-size: 15px; font-weight: 600; margin: 0 0 6px; line-height: 1.3; }
+  .card p { font-size: 13px; line-height: 1.5; margin: 6px 0; }
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+  .chip { font-size: 11px; padding: 2px 7px; border-radius: 10px; background: #ece7df; color: #3d3a35; }
+  .chip.reg { background: var(--ink); color: var(--paper); }
+  .finding { font-size: 12px; margin-top: 6px; }
+  .finding.present { color: var(--accent); }
+  .finding.absent { color: var(--muted); }
+  .places { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .actions { margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+  .actions a { color: var(--ink); text-decoration: none; border: 1px solid var(--ink); border-radius: 4px; padding: 3px 8px; }
+  .actions a:hover { background: var(--ink); color: var(--paper); }
+  .actions .pending { color: var(--muted); font-style: italic; }
+  .empty { padding: 16px; color: var(--muted); font-size: 13px; }
+  #timeline { border-top: 1px solid var(--rule); background: var(--panel); padding: 6px 20px 10px; user-select: none; }
+  .tl-bar { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+  .tl-bar button { font: 12px var(--sans); border: 1px solid var(--rule); background: #fff; border-radius: 4px; padding: 3px 9px; cursor: pointer; }
+  .tl-bar .range { color: var(--ink); font-weight: 600; }
+  #tl { width: 100%; display: block; cursor: crosshair; }
+  #tl text { font: 11px var(--sans); fill: var(--muted); }
+  #tl .lane-label { font-weight: 600; fill: var(--ink); }
+  #tl .mark { cursor: pointer; }
+  @media (max-width: 860px) {
+    main { grid-template-columns: 1fr; grid-template-rows: 55vh auto; }
+    aside { border-left: 0; border-top: 1px solid var(--rule); }
+    body { height: auto; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Mapping Toxic Entanglements</h1>
+  <span class="sub">Itineraries of kepone (chlordecone) · prototype</span>
+  <div class="toggle" role="group" aria-label="View">
+    <button id="btn-moment" aria-pressed="true">Selected years</button>
+    <button id="btn-all" aria-pressed="false">All time</button>
+  </div>
+</header>
+<main>
+  <div id="map"><div class="legend" id="legend"></div></div>
+  <aside id="panel" aria-live="polite"></aside>
+</main>
+<section id="timeline">
+  <div class="tl-bar">
+    <button id="btn-play" title="Step through the years">▶ Play</button>
+    <button id="btn-reset">All years</button>
+    <span>Drag across the timeline to choose years.</span>
+    <span>Showing <span class="range" id="range-label"></span></span>
+  </div>
+  <svg id="tl" role="img" aria-label="Timeline of records"></svg>
+</section>
+
+<script>
+const DATA = "data/";
+const BASEMAPS = ["https://tiles.openfreemap.org/styles/positron", "https://demotiles.maplibre.org/style.json"];
+const PASSAGE_ORDER = ["Manufacture","Formulation","Import/Export","Regulation","Application/Use",
+  "Contamination","Embodiment","Health","Legal action","Response/Activism","Migration","Other"];
+const ERAS = [
+  { label: "Before 1958", to: 1957, color: "#14213d" },
+  { label: "1958–1975: US production", to: 1975, color: "#264f7a" },
+  { label: "1976–1993: Antilles use", to: 1993, color: "#4a7fae" },
+  { label: "1994–today: aftermath", to: 9999, color: "#9cc3e4" },
+];
+const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+
+const state = { mode: "moment", win: null, full: null, sel: null, focusDoc: null, playing: null };
+let docs = [], sites = null, conns = null, map = null, mapReady = false;
+
+const eraColor = y => ERAS.find(e => y <= e.to).color;
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+function when(d) {
+  const [y, m, day] = d.date.split("-");
+  const base = d.date_precision === "day" ? `${+day} ${MONTHS[+m - 1]} ${y}` : d.date_precision === "month" ? `${MONTHS[+m - 1]} ${y}` : y;
+  return (d.date_certainty === "approximate" ? "c. " : "") + base + (d.end_date ? `–${d.end_date.slice(0, 4)}` : "");
+}
+function yearPos(d) {
+  const [y, m, day] = d.date.split("-").map(Number);
+  if (d.date_precision === "year") return y + 0.5;
+  if (d.date_precision === "month") return y + (m - 0.5) / 12;
+  return y + (m - 1) / 12 + (day - 1) / 365;
+}
+const inWin = d => state.mode === "all" || (d.start_year <= state.win[1] && (d.end_year ?? d.start_year) >= state.win[0]);
+
+// ---------- map ----------
+function arc(a, b, n = 48) {
+  const [x1, y1] = a, [x2, y2] = b, dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy);
+  const cx = (x1 + x2) / 2 - dy * 0.2, cy = (y1 + y2) / 2 + dx * 0.2;
+  const pts = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n, u = 1 - t;
+    pts.push([u * u * x1 + 2 * u * t * cx + t * t * x2, u * u * y1 + 2 * u * t * cy + t * t * y2]);
+  }
+  return len ? pts : [a, b];
+}
+function mapData() {
+  const byId = Object.fromEntries(docs.map(d => [d.id, d]));
+  const siteFC = { type: "FeatureCollection", features: sites.features.map(f => {
+    const active = f.properties.doc_ids.map(i => byId[i]).filter(Boolean).filter(inWin);
+    const color = state.mode === "all" ? eraColor(f.properties.first_year) : "#b5452f";
+    const selected = state.sel && state.sel.type === "site" && state.sel.key === f.properties.name;
+    return { ...f, properties: { ...f.properties, n: active.length, color, selected: selected ? 1 : 0 } };
+  }).filter(f => f.properties.n > 0) };
+  const connFC = { type: "FeatureCollection", features: conns.features.map(f => {
+    const active = f.properties.doc_ids.map(i => byId[i]).filter(Boolean).filter(inWin);
+    const color = state.mode === "all" ? eraColor(f.properties.first_year) : "#b5452f";
+    const key = f.properties.from + "|" + f.properties.to;
+    const selected = state.sel && state.sel.type === "conn" && state.sel.key === key;
+    return { type: "Feature", geometry: { type: "LineString", coordinates: arc(...f.geometry.coordinates) },
+             properties: { ...f.properties, key, n: active.length, color, selected: selected ? 1 : 0 } };
+  }).filter(f => f.properties.n > 0) };
+  return { siteFC, connFC };
+}
+function initMap() {
+  if (typeof maplibregl === "undefined") {
+    document.getElementById("map").insertAdjacentHTML("afterbegin",
+      '<div class="fallback">The map could not load. All records are listed on the right.</div>');
+    return;
+  }
+  let styleIdx = 0;
+  map = new maplibregl.Map({ container: "map", style: BASEMAPS[0], center: [-35, 18], zoom: 1.7, attributionControl: { compact: true } });
+  map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
+  map.on("error", e => {
+    if (!mapReady && styleIdx < BASEMAPS.length - 1 && /style|fetch|Failed/i.test(String(e.error && e.error.message))) {
+      styleIdx += 1; map.setStyle(BASEMAPS[styleIdx]);
+    }
+  });
+  map.on("load", () => {
+    mapReady = true;
+    const { siteFC, connFC } = mapData();
+    map.addSource("conns", { type: "geojson", data: connFC });
+    map.addSource("sites", { type: "geojson", data: siteFC });
+    map.addLayer({ id: "conns", type: "line", source: "conns", layout: { "line-cap": "round" },
+      paint: { "line-color": ["get", "color"], "line-opacity": 0.75,
+               "line-width": ["+", ["*", 1.5, ["sqrt", ["get", "n"]]], ["*", 2.5, ["get", "selected"]]] } });
+    map.addLayer({ id: "sites", type: "circle", source: "sites",
+      paint: { "circle-color": ["get", "color"], "circle-opacity": 0.9,
+               "circle-radius": ["+", 6, ["*", 3, ["sqrt", ["get", "n"]]]],
+               "circle-stroke-color": ["case", ["==", ["get", "selected"], 1], "#1d1d1b", "#ffffff"],
+               "circle-stroke-width": ["case", ["==", ["get", "selected"], 1], 3, 1.5] } });
+    map.addLayer({ id: "site-labels", type: "symbol", source: "sites",
+      layout: { "text-field": ["concat", ["get", "name"], " · ", ["to-string", ["get", "n"]]], "text-size": 12,
+                "text-offset": [0, 1.6], "text-anchor": "top" },
+      paint: { "text-color": "#1d1d1b", "text-halo-color": "#ffffff", "text-halo-width": 1.5 } });
+    for (const id of ["sites", "conns"]) {
+      map.on("mouseenter", id, () => map.getCanvas().style.cursor = "pointer");
+      map.on("mouseleave", id, () => map.getCanvas().style.cursor = "");
+    }
+    map.on("click", e => {
+      const hit = map.queryRenderedFeatures(e.point, { layers: ["sites", "conns"] })[0];
+      if (!hit) { state.sel = null; state.focusDoc = null; }
+      else if (hit.layer.id === "sites") state.sel = { type: "site", key: hit.properties.name };
+      else state.sel = { type: "conn", key: hit.properties.key };
+      if (hit) state.focusDoc = null;
+      render();
+    });
+  });
+}
+function renderMap() {
+  if (!mapReady) return;
+  const { siteFC, connFC } = mapData();
+  map.getSource("sites").setData(siteFC);
+  map.getSource("conns").setData(connFC);
+}
+function renderLegend() {
+  const el = document.getElementById("legend");
+  if (state.mode === "all") {
+    el.innerHTML = "<strong>When places first appear</strong>" +
+      ERAS.map(e => `<div class="row"><span class="sw" style="background:${e.color}"></span>${esc(e.label)}</div>`).join("") +
+      '<div class="row"><span class="ln"></span>Places linked by a shared record</div>';
+  } else {
+    el.innerHTML = '<div class="row"><span class="sw" style="background:#b5452f"></span>Records in the selected years</div>' +
+      '<div class="row"><span class="ln"></span>Places linked by a shared record</div>' +
+      '<div class="row" style="color:#6b6760">Small sites are shown to within about 5 km.</div>';
+  }
+}
+
+// ---------- panel ----------
+function card(d) {
+  const chips = (d.is_regulation ? ['<span class="chip reg">Regulation</span>'] : [])
+    .concat((d.passages || []).filter(p => !(d.is_regulation && p === "Regulation")).map(p => `<span class="chip">${esc(p)}</span>`));
+  const finding = d.chlordecone_finding === "presence documented" ? '<div class="finding present">● Chlordecone presence documented</div>'
+    : d.chlordecone_finding === "monitored, not found" ? '<div class="finding absent">○ Monitored: chlordecone not found</div>' : "";
+  const acts = [];
+  if (d.link) acts.push(`<a href="${esc(d.link)}" target="_blank" rel="noopener">Open source ↗</a>`);
+  if (d.pdf) acts.push(`<a href="${esc(d.pdf)}" target="_blank" rel="noopener">PDF</a>`);
+  if (d.pdf_pending) acts.push('<span class="pending">PDF available once rights are cleared</span>');
+  return `<article class="card${state.focusDoc === d.id ? " focus" : ""}" data-id="${esc(d.id)}">
+    <div class="meta">${esc(when(d))} · ${esc(d.creator)}</div>
+    <h3>${esc(d.title)}</h3>
+    <div class="chips">${chips.join("")}<span class="chip">${esc(d.register)}</span></div>
+    <p>${esc(d.description)}</p>${finding}
+    <div class="places">${esc(d.sites.join(" · "))} · ${esc(d.id)}</div>
+    <div class="actions">${acts.join("")}</div></article>`;
+}
+function renderPanel() {
+  const panel = document.getElementById("panel");
+  let list = docs.filter(inWin), title = "All records", clear = false;
+  if (state.sel && state.sel.type === "site") {
+    list = list.filter(d => d.sites.includes(state.sel.key)); title = state.sel.key; clear = true;
+  } else if (state.sel && state.sel.type === "conn") {
+    const [a, b] = state.sel.key.split("|");
+    list = list.filter(d => d.sites.includes(a) && d.sites.includes(b)); title = `${a} ↔ ${b}`; clear = true;
+  }
+  if (state.focusDoc) { const f = docs.find(d => d.id === state.focusDoc); if (f && !list.includes(f)) list = [f, ...list]; }
+  const span = state.mode === "all" ? "all years" : `${state.win[0]}–${state.win[1]}`;
+  panel.innerHTML = `<div class="panel-head">${clear ? '<button id="clear-sel">Show all</button>' : ""}
+      <h2>${esc(title)}</h2><div class="count">${list.length} record${list.length === 1 ? "" : "s"} · ${span}</div></div>` +
+    (list.length ? list.map(card).join("") : '<div class="empty">No records in these years. Widen the timeline selection.</div>');
+  const c = document.getElementById("clear-sel");
+  if (c) c.onclick = () => { state.sel = null; state.focusDoc = null; render(); };
+  const f = panel.querySelector(".card.focus");
+  if (f) f.scrollIntoView({ block: "nearest" });
+}
+
+// ---------- timeline ----------
+const TL = { left: 120, right: 20, top: 22, lane: 26 };
+function lanes() {
+  const used = new Set(docs.map(d => (d.passages || ["Other"])[0]));
+  return PASSAGE_ORDER.filter(p => used.has(p));
+}
+function renderTimeline() {
+  const svg = document.getElementById("tl");
+  const W = svg.clientWidth || 800, L = lanes(), H = TL.top + L.length * TL.lane + 22;
+  svg.setAttribute("height", H); svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const [y0, y1] = state.full, x = y => TL.left + (y - y0) / (y1 - y0) * (W - TL.left - TL.right);
+  const xInv = px => y0 + (px - TL.left) / (W - TL.left - TL.right) * (y1 - y0);
+  let s = "";
+  if (state.mode === "all") {
+    let prev = y0;
+    for (const e of ERAS) {
+      const a = Math.max(prev, y0), b = Math.min(e.to + 1, y1);
+      if (b > a) s += `<rect x="${x(a)}" y="${TL.top - 6}" width="${x(b) - x(a)}" height="${L.length * TL.lane + 4}" fill="${e.color}" opacity=".08"/>`;
+      prev = e.to + 1;
+    }
+  } else {
+    s += `<rect x="${x(state.win[0])}" y="${TL.top - 6}" width="${Math.max(2, x(state.win[1] + 1) - x(state.win[0]))}" height="${L.length * TL.lane + 4}" fill="#b5452f" opacity=".10" stroke="#b5452f" stroke-opacity=".5"/>`;
+  }
+  for (let y = Math.ceil(y0 / 10) * 10; y <= y1; y += 10) {
+    s += `<line x1="${x(y)}" x2="${x(y)}" y1="${TL.top - 6}" y2="${TL.top + L.length * TL.lane - 2}" stroke="#d9d3c9"/>` +
+         `<text x="${x(y)}" y="${H - 6}" text-anchor="middle">${y}</text>`;
+  }
+  L.forEach((p, i) => {
+    const cy = TL.top + i * TL.lane + TL.lane / 2 - 4;
+    s += `<text class="lane-label" x="${TL.left - 10}" y="${cy + 4}" text-anchor="end">${esc(p)}</text>` +
+         `<line x1="${TL.left}" x2="${W - TL.right}" y1="${cy}" y2="${cy}" stroke="#e7e2d9"/>`;
+  });
+  const lastX = {};  // per lane and sub-row: stack marks that would overlap
+  const placed = [...docs].sort((a, b) => yearPos(a) - yearPos(b));
+  for (const d of placed) {
+    const i = L.indexOf((d.passages || ["Other"])[0]); if (i < 0) continue;
+    const cx = x(yearPos(d));
+    let off = 0;
+    for (const o of [0, -7, 7]) {
+      if (lastX[`${i}:${o}`] === undefined || cx - lastX[`${i}:${o}`] > 13) { off = o; break; }
+      off = o;
+    }
+    lastX[`${i}:${off}`] = cx;
+    const cy = TL.top + i * TL.lane + TL.lane / 2 - 4 + off;
+    const color = state.mode === "all" ? eraColor(d.start_year) : (inWin(d) ? "#b5452f" : "#c9c3b8");
+    const ring = state.focusDoc === d.id ? ' stroke="#1d1d1b" stroke-width="2"' : ' stroke="#fff" stroke-width="1"';
+    let shape;
+    if (d.date_precision === "year") shape = `<rect x="${x(d.start_year)}" y="${cy - 5}" width="${Math.max(6, x(d.start_year + 1) - x(d.start_year))}" height="10" rx="5" fill="${color}" opacity=".55"${ring}/>`;
+    else if (d.is_regulation) shape = `<path d="M${cx} ${cy - 7}l7 7l-7 7l-7 -7z" fill="${color}"${ring}/>`;
+    else shape = `<circle cx="${cx}" cy="${cy}" r="6" fill="${color}"${ring}/>`;
+    s += `<g class="mark" data-id="${esc(d.id)}"><title>${esc(when(d))}: ${esc(d.title)}</title>${shape}</g>`;
+  }
+  svg.innerHTML = s;
+  svg.querySelectorAll(".mark").forEach(g => g.addEventListener("click", ev => {
+    ev.stopPropagation(); state.focusDoc = g.dataset.id; state.sel = null; render();
+  }));
+  svg._xInv = xInv;
+}
+function setupBrush() {
+  const svg = document.getElementById("tl"); let start = null;
+  const yearAt = ev => { const r = svg.getBoundingClientRect(); return Math.round(svg._xInv((ev.clientX - r.left) * (svg.viewBox.baseVal.width / r.width))); };
+  const clamp = y => Math.min(state.full[1], Math.max(state.full[0], y));
+  svg.addEventListener("pointerdown", ev => {
+    if (ev.target.closest(".mark")) return;
+    if (state.mode === "all") setMode("moment");
+    start = clamp(yearAt(ev)); state.win = [start, start]; svg.setPointerCapture(ev.pointerId); stopPlay(); render();
+  });
+  svg.addEventListener("pointermove", ev => {
+    if (start === null) return;
+    const y = clamp(yearAt(ev)); state.win = [Math.min(start, y), Math.max(start, y)]; render();
+  });
+  svg.addEventListener("pointerup", () => {
+    if (start === null) return;  // a click on a mark: leave it to the mark's own handler
+    if (state.win[0] === state.win[1]) state.win = [clamp(state.win[0] - 2), clamp(state.win[1] + 2)];
+    start = null; render();
+  });
+}
+function stopPlay() { if (state.playing) { clearInterval(state.playing); state.playing = null; document.getElementById("btn-play").textContent = "▶ Play"; } }
+function play() {
+  if (state.playing) return stopPlay();
+  setMode("moment");
+  const step = 10; let y = state.full[0];
+  document.getElementById("btn-play").textContent = "❚❚ Pause";
+  const tick = () => {
+    state.win = [y, Math.min(y + step - 1, state.full[1])]; render();
+    y += 2; if (y > state.full[1]) stopPlay();
+  };
+  tick(); state.playing = setInterval(tick, 700);
+}
+
+// ---------- wiring ----------
+function setMode(m) {
+  state.mode = m;
+  document.getElementById("btn-moment").setAttribute("aria-pressed", m === "moment");
+  document.getElementById("btn-all").setAttribute("aria-pressed", m === "all");
+  render();
+}
+function render() {
+  document.getElementById("range-label").textContent = state.mode === "all" ? "all years" : `${state.win[0]}–${state.win[1]}`;
+  renderLegend(); renderTimeline(); renderPanel(); renderMap();
+}
+async function main() {
+  try {
+    const get = f => fetch(DATA + f).then(r => { if (!r.ok) throw new Error(f); return r.json(); });
+    [docs, sites, conns] = await Promise.all([get("documents.json"), get("sites.geojson"), get("connections.geojson")]);
+  } catch (e) {
+    document.getElementById("panel").innerHTML = `<div class="empty">Could not load the map data (${esc(e.message)}). Run export_geojson.py first, and open this page through a local server.</div>`;
+    return;
+  }
+  const ys = docs.flatMap(d => [d.start_year, d.end_year ?? d.start_year]);
+  state.full = [Math.floor(Math.min(...ys) / 10) * 10, Math.ceil((Math.max(...ys) + 1) / 10) * 10];
+  state.win = [...state.full];
+  document.getElementById("btn-moment").onclick = () => setMode("moment");
+  document.getElementById("btn-all").onclick = () => setMode("all");
+  document.getElementById("btn-reset").onclick = () => { stopPlay(); state.win = [...state.full]; setMode("moment"); };
+  document.getElementById("btn-play").onclick = play;
+  window.addEventListener("resize", renderTimeline);
+  setupBrush(); initMap(); render();
+}
+main();
+</script>
+</body>
+</html>
