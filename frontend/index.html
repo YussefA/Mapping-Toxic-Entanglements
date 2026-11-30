@@ -83,6 +83,8 @@
   .legend .row span:last-child { color: var(--foreground); }
   .legend .sw { width: 10px; height: 10px; border-radius: 50%; flex: none; box-shadow: 0 0 0 1.5px var(--card); }
   .legend .dl { width: 22px; height: 2px; flex: none; background-image: radial-gradient(circle, var(--lumesec) 1px, transparent 1.3px); background-size: 4px 2px; }
+  .legend .ramp { display: block; flex: 1; width: 100%; height: 6px; border-radius: 3px; }
+  .legend .ramp-labels { display: flex; justify-content: space-between; font: 10.5px var(--mono); color: var(--muted-foreground); }
   .legend .note { color: var(--muted-foreground); margin-top: 6px; font-size: 11.5px; }
   .hint { position: absolute; right: 14px; bottom: 14px; font-size: 11.5px; color: var(--muted-foreground); z-index: 2; pointer-events: none; }
 
@@ -116,12 +118,14 @@
   .empty { padding: 20px 16px; color: var(--muted-foreground); font-size: 13px; }
 
   /* timeline */
-  #timeline { border-top: 1px solid var(--border); padding: 8px 20px 10px; user-select: none; background: var(--background); }
-  .tl-bar { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted-foreground); margin-bottom: 2px; flex-wrap: wrap; }
+  #timeline { border-top: 1px solid var(--border); padding: 5px 20px 6px; user-select: none; background: var(--background); }
+  .tl-bar { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted-foreground); margin-bottom: 0; flex-wrap: wrap; }
+  .tl-bar .btn { padding: 2px 8px; font-size: 11.5px; }
+  .tl-bar .btn svg { width: 12px; height: 12px; }
   .tl-bar .range { color: var(--foreground); font-family: var(--mono); font-weight: 500; }
   .tl-bar .help { margin-left: 4px; }
   #tl { width: 100%; display: block; cursor: crosshair; }
-  #tl text { font: 11px var(--sans); fill: var(--muted-foreground); }
+  #tl text { font: 10px var(--sans); fill: var(--muted-foreground); }
   #tl .lane-label { font-weight: 500; fill: var(--foreground); }
   #tl .axis { font-family: var(--mono); }
   #tl .grid { stroke: var(--border); }
@@ -143,9 +147,6 @@
 <body>
 <header class="topbar">
   <div class="brand">
-    <div class="logo" aria-hidden="true">
-      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
-    </div>
     <div><h1>Mapping Toxic Entanglements</h1><p>Itineraries of kepone (chlordecone)</p></div>
     <span class="badge-proto">prototype</span>
   </div>
@@ -187,14 +188,20 @@
 
 <script>
 const DATA = "data/";
-const LAND_URLS = [DATA + "land.json", "https://cdn.jsdelivr.net/npm/world-atlas@2/land-110m.json"];
+const GEO = {   // each file is looked for next to the map data first, then on the CDN
+  land: [DATA + "land.json", "https://cdn.jsdelivr.net/npm/world-atlas@2/land-110m.json"],
+  countries: [DATA + "countries.json", "https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json"],
+  states: [DATA + "states.json", "https://cdn.jsdelivr.net/npm/us-atlas@3/states-10m.json"],
+};
+// Lines: lighter = earlier encounter, darker = later (Columbia blues)
+const YEAR_RAMP = ["#a9cfe6", "#6CACE4", "#2f6db3", "#1D4F91", "#012169"];
 const PASSAGE_ORDER = ["Manufacture","Formulation","Import/Export","Regulation","Application/Use",
   "Contamination","Embodiment","Health","Legal action","Response/Activism","Migration","Other"];
-const ERAS = [   // Columbia blues, darkest = oldest
-  { label: "Before 1958", to: 1957, light: "#012169", dark: "#1D4F91" },
-  { label: "1958–1975: US production", to: 1975, light: "#1D4F91", dark: "#3d77bd" },
-  { label: "1976–1993: Antilles use", to: 1993, light: "#6CACE4", dark: "#6CACE4" },
-  { label: "1994–today: aftermath", to: 9999, light: "#9cc8e3", dark: "#B9D9EB" },
+const ERAS = [   // Columbia blues, lightest = earliest, darkest = latest
+  { label: "Before 1958", to: 1957, light: "#a9cfe6", dark: "#a9cfe6" },
+  { label: "1958–1975: US production", to: 1975, light: "#6CACE4", dark: "#6CACE4" },
+  { label: "1976–1993: Antilles use", to: 1993, light: "#1D4F91", dark: "#1D4F91" },
+  { label: "1994–today: aftermath", to: 9999, light: "#012169", dark: "#012169" },
 ];
 const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 const ICON = {
@@ -210,6 +217,12 @@ const state = { mode: "moment", win: null, full: null, sel: null, focusDoc: null
 let docs = [], sites = null, conns = null;
 
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+function yearColor(y) {
+  const [a, b] = G.yearRange || [y, y];
+  const t = b > a ? clamp((y - a) / (b - a), 0, 1) : 1, k = t * (YEAR_RAMP.length - 1), i = Math.min(YEAR_RAMP.length - 2, Math.floor(k));
+  const c0 = rgb(YEAR_RAMP[i]), c1 = rgb(YEAR_RAMP[i + 1]), f = k - i;
+  return "#" + c0.map((v, j) => Math.round(v + (c1[j] - v) * f).toString(16).padStart(2, "0")).join("");
+}
 const isDark = () => document.documentElement.classList.contains("dark");
 const eraColor = y => { const e = ERAS.find(e => y <= e.to); return isDark() ? e.dark : e.light; };
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -274,6 +287,39 @@ function landPolygons(data) {
     addGeom(data, g => g.coordinates);
   }
   return polys;
+}
+/* Features with names: [{ name, polys }] from TopoJSON (first object) or GeoJSON */
+function namedFeatures(data) {
+  const out = [];
+  if (data.type === "Topology") {
+    const obj = Object.values(data.objects)[0];
+    for (const g of obj.geometries || [obj]) {
+      const polys = landPolygons({ type: "Topology", transform: data.transform, arcs: data.arcs, objects: { o: g } });
+      if (polys.length) out.push({ name: (g.properties && g.properties.name) || "", polys });
+    }
+  } else {
+    for (const f of data.features || []) {
+      const polys = landPolygons(f);
+      if (polys.length) out.push({ name: (f.properties && f.properties.name) || "", polys });
+    }
+  }
+  return out;
+}
+function ringArea(r) {   // planar area and centroid in degrees, good enough to place a label
+  let a = 0, x = 0, y = 0;
+  for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+    const f = r[j][0] * r[i][1] - r[i][0] * r[j][1];
+    a += f; x += (r[j][0] + r[i][0]) * f; y += (r[j][1] + r[i][1]) * f;
+  }
+  return a ? { area: Math.abs(a / 2), lon: x / (3 * a), lat: y / (3 * a) } : { area: 0, lon: r[0][0], lat: r[0][1] };
+}
+function buildBorders(features, step) {
+  return features.map(f => {
+    let best = null, total = 0;
+    for (const p of f.polys) { const c = ringArea(p[0]); total += c.area; if (!best || c.area > best.area) best = c; }
+    const rings = f.polys.flatMap(p => p.map(r => r.filter((_, i) => i % step === 0 || i === r.length - 1).map(([lon, lat]) => vec(lat, lon))));
+    return { name: f.name, rings, area: total, label: best ? vec(best.lat, best.lon) : null };
+  }).sort((a, b) => b.area - a.area);
 }
 function inRing(lon, lat, r) {
   let inside = false;
@@ -443,12 +489,50 @@ function draw() {
     ctx.stroke();
   }
 
+  // borders: countries, and US states once zoomed in a little
+  if (G.countries) {
+    ctx.strokeStyle = rgba(P.land, 0.55); ctx.lineWidth = 0.6;
+    ctx.beginPath(); for (const c of G.countries) for (const r of c.rings) line(r); ctx.stroke();
+  }
+  if (G.states && G.zoom >= 1.15) {
+    ctx.strokeStyle = rgba(P.land, 0.4 * smoothstep(1.15, 1.5, G.zoom)); ctx.lineWidth = 0.5;
+    ctx.setLineDash([2, 2]);
+    ctx.beginPath(); for (const c of G.states) for (const r of c.rings) line(r); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
   // limb
   ctx.strokeStyle = P.border; ctx.lineWidth = 1;
   ctx.beginPath(); ctx.arc(cx, cy, Math.max(0, R - 0.5), 0, Math.PI * 2); ctx.stroke();
 
   drawArcs(P);
-  placeMarkers();
+  const taken = placeMarkers();
+  drawRegionLabels(P, taken);
+}
+
+/* country names (and US state names when zoomed in), skipped where they would collide */
+function drawRegionLabels(P, taken) {
+  const pt = {}, boxes = taken.slice();
+  const put = (list, minArea, font, color, upper) => {
+    ctx.font = font; ctx.fillStyle = color; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    for (const c of list) {
+      if (!c.label || !c.name || c.area * G.zoom * G.zoom < minArea) continue;
+      project(c.label, pt);
+      if (pt.z < 0.3) continue;
+      const text = upper ? c.name.toUpperCase() : c.name;
+      const w = ctx.measureText(text).width + (upper ? text.length * 0.6 : 0), h = 12;
+      const box = [pt.sx - w / 2 - 3, pt.sy - h / 2 - 2, pt.sx + w / 2 + 3, pt.sy + h / 2 + 2];
+      if (boxes.some(b => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) continue;
+      boxes.push(box);
+      ctx.globalAlpha = smoothstep(0.3, 0.55, pt.z);
+      ctx.fillText(text, pt.sx, pt.sy);
+    }
+    ctx.globalAlpha = 1;
+  };
+  if ("letterSpacing" in ctx) ctx.letterSpacing = "0.6px";
+  if (G.countries) put(G.countries, 140, '500 9.5px ' + getComputedStyle(document.body).fontFamily, rgba(P.fg, 0.42), true);
+  if ("letterSpacing" in ctx) ctx.letterSpacing = "0px";
+  if (G.states && G.zoom >= 1.8) put(G.states, 60, 'italic 9.5px ' + getComputedStyle(document.body).fontFamily, rgba(P.fg, 0.38), false);
 }
 
 /* arcs: dotted great circles lifted by distance; drawn in from both ends toward the middle */
@@ -483,7 +567,7 @@ function drawArcs(P) {
     const touches = state.sel && state.sel.type === "site" && (arc.from === state.sel.key || arc.to === state.sel.key);
     const emph = !anySel || selected || touches ? 1 : 0.18;
     const hot = selected || G.hoverArc === arc.key;
-    const color = state.mode === "all" ? eraColor(arc.first_year) : P.accent;
+    const color = yearColor(arc.year);
     const r = (hot ? 1.5 : 1.05) + 0.35 * Math.sqrt(arc.n);
     const spacing = 3.6;
     arc.screen = [];
@@ -561,7 +645,9 @@ function placeMarkers() {
     if (showLabel) boxes.push(box);
     m.label.style.transform = `translate3d(${lx.toFixed(1)}px,${ly.toFixed(1)}px,0)`;
     m.label.style.opacity = showLabel ? op.toFixed(3) : "0";
+    if (m.visible) boxes.push([pt.sx - m.size / 2 - 3, pt.sy - m.size / 2 - 3, pt.sx + m.size / 2 + 3, pt.sy + m.size / 2 + 3]);
   }
+  return boxes;
 }
 function showChip(text, x, y) {
   const chip = document.getElementById("chip");
@@ -576,7 +662,7 @@ function showChip(text, x, y) {
   } else {
     const a = G.arcs.find(a => a.key === text);
     if (!a) return;
-    html = `<b>${esc(a.from)} ↔ ${esc(a.to)}</b><span class="sep"></span><span class="num">${a.n} shared record${a.n === 1 ? "" : "s"}</span>`;
+    html = `<b>${esc(a.from)} ↔ ${esc(a.to)}</b><span class="sep"></span><span class="num">${a.n} shared record${a.n === 1 ? "" : "s"} · first linked ${a.year}</span>`;
   }
   chip.innerHTML = html;
   const w = chip.offsetWidth, h = chip.offsetHeight;
@@ -677,17 +763,19 @@ function setupGlobe() {
 function zoomBy(d) { G.zoom = clamp(G.zoom * (1 + d), 0.7, 4); G.dirty = true; kick(); }
 function goHome() { G.zoom = 1; flyTo(G.home.lat / 0.85, G.home.lon); }
 
-async function loadLand() {
-  for (const url of LAND_URLS) {
-    try {
-      const r = await fetch(url);
-      if (!r.ok) continue;
-      const data = await r.json();
-      G.land = buildLand(landPolygons(data));
-      G.dirty = true; kick();
-      return;
-    } catch {}
+async function fetchFirst(urls) {
+  for (const url of urls) {
+    try { const r = await fetch(url); if (r.ok) return await r.json(); } catch {}
   }
+  return null;
+}
+async function loadGeo() {
+  const land = await fetchFirst(GEO.land);
+  if (land) { G.land = buildLand(landPolygons(land)); G.dirty = true; kick(); }
+  const countries = await fetchFirst(GEO.countries);
+  if (countries) { G.countries = buildBorders(namedFeatures(countries), 1); G.dirty = true; kick(); }
+  const states = await fetchFirst(GEO.states);
+  if (states) { G.states = buildBorders(namedFeatures(states), 3); G.dirty = true; kick(); }
 }
 
 /* ---------- map data per view ---------- */
@@ -700,7 +788,8 @@ function mapData() {
   }).filter(f => f.properties.n > 0);
   const connFC = conns.features.map(f => {
     const active = f.properties.doc_ids.map(i => byId[i]).filter(Boolean).filter(inWin);
-    return { ...f, properties: { ...f.properties, key: f.properties.from + "|" + f.properties.to, n: active.length } };
+    const year = active.length ? Math.min(...active.map(d => d.start_year)) : f.properties.first_year;
+    return { ...f, properties: { ...f.properties, key: f.properties.from + "|" + f.properties.to, n: active.length, year } };
   }).filter(f => f.properties.n > 0);
   return { siteFC, connFC };
 }
@@ -720,14 +809,16 @@ function renderMap() {
 }
 function renderLegend() {
   const el = document.getElementById("legend");
+  const [a, b] = G.yearRange || ["", ""];
+  const ramp = `<div class="row"><span class="ramp" style="background:linear-gradient(90deg,${YEAR_RAMP.join(",")})"></span></div>
+    <div class="ramp-labels"><span>${a} · earlier</span><span>later · ${b}</span></div>`;
+  const lines = `<strong>Lines: when two places were first linked</strong>${ramp}`;
   if (state.mode === "all") {
-    el.innerHTML = "<strong>When places first appear</strong>" +
-      ERAS.map(e => `<div class="row"><span class="sw" style="background:${isDark() ? e.dark : e.light}"></span><span>${esc(e.label)}</span></div>`).join("") +
-      '<div class="row"><span class="dl"></span><span>Places named in the same record</span></div>';
+    el.innerHTML = lines + '<strong style="margin-top:8px">When places first appear</strong>' +
+      ERAS.map(e => `<div class="row"><span class="sw" style="background:${e.light}"></span><span>${esc(e.label)}</span></div>`).join("");
   } else {
-    el.innerHTML = '<div class="row"><span class="sw" style="background:var(--lumesec)"></span><span>Place · size = records in the selected years</span></div>' +
-      '<div class="row"><span class="dl"></span><span>Places named in the same record</span></div>' +
-      '<div class="note">Small sites are shown to within about 5 km.</div>';
+    el.innerHTML = lines + '<div class="row" style="margin-top:8px"><span class="sw" style="background:var(--lumesec)"></span><span>Place · size = records in the selected years</span></div>' +
+      '<div class="note">Lines join places named in the same record. Small sites are shown to within about 5 km.</div>';
   }
 }
 
@@ -771,18 +862,18 @@ function renderPanel() {
 }
 
 /* ---------- timeline ---------- */
-const TL = { left: 124, right: 20, top: 22, lane: 26 };
+const TL = { left: 112, right: 16, top: 12, lane: 15 };
 function lanes() {
   const used = new Set(docs.map(d => (d.passages || ["Other"])[0]));
   return PASSAGE_ORDER.filter(p => used.has(p));
 }
 function renderTimeline() {
   const svg = document.getElementById("tl");
-  const W = svg.clientWidth || 800, L = lanes(), H = TL.top + L.length * TL.lane + 22;
+  const W = svg.clientWidth || 800, L = lanes(), H = TL.top + L.length * TL.lane + 14;
   svg.setAttribute("height", H); svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
   const [y0, y1] = state.full, x = y => TL.left + (y - y0) / (y1 - y0) * (W - TL.left - TL.right);
   const xInv = px => y0 + (px - TL.left) / (W - TL.left - TL.right) * (y1 - y0);
-  const bandH = L.length * TL.lane + 4;
+  const bandH = L.length * TL.lane + 2;
   let s = "";
   if (state.mode === "all") {
     let prev = y0;
@@ -796,11 +887,11 @@ function renderTimeline() {
   }
   for (let y = Math.ceil(y0 / 10) * 10; y <= y1; y += 10) {
     s += `<line class="grid" x1="${x(y)}" x2="${x(y)}" y1="${TL.top - 6}" y2="${TL.top + L.length * TL.lane - 2}"/>` +
-         `<text class="axis" x="${x(y)}" y="${H - 6}" text-anchor="middle">${y}</text>`;
+         `<text class="axis" x="${x(y)}" y="${H - 2}" text-anchor="middle">${y}</text>`;
   }
   L.forEach((p, i) => {
     const cy = TL.top + i * TL.lane + TL.lane / 2 - 4;
-    s += `<text class="lane-label" x="${TL.left - 12}" y="${cy + 4}" text-anchor="end">${esc(p)}</text>` +
+    s += `<text class="lane-label" x="${TL.left - 10}" y="${cy + 3.5}" text-anchor="end">${esc(p)}</text>` +
          `<line class="lane" x1="${TL.left}" x2="${W - TL.right}" y1="${cy}" y2="${cy}"/>`;
   });
   const lastX = {};
@@ -809,17 +900,17 @@ function renderTimeline() {
     const i = L.indexOf((d.passages || ["Other"])[0]); if (i < 0) continue;
     const cx = x(yearPos(d));
     let off = 0;
-    for (const o of [0, -7, 7]) {
-      if (lastX[`${i}:${o}`] === undefined || cx - lastX[`${i}:${o}`] > 13) { off = o; break; }
+    for (const o of [0, -4, 4]) {
+      if (lastX[`${i}:${o}`] === undefined || cx - lastX[`${i}:${o}`] > 9) { off = o; break; }
       off = o;
     }
     lastX[`${i}:${off}`] = cx;
     const cy = TL.top + i * TL.lane + TL.lane / 2 - 4 + off;
     const fill = state.mode === "all" ? `fill="${eraColor(d.start_year)}"` : `class="${inWin(d) ? "on" : "off"}"`;
     let shape;
-    if (d.date_precision === "year") shape = `<rect x="${x(d.start_year)}" y="${cy - 5}" width="${Math.max(6, x(d.start_year + 1) - x(d.start_year))}" height="10" rx="5" opacity=".6" ${fill}/>`;
-    else if (d.is_regulation) shape = `<path d="M${cx} ${cy - 7}l7 7l-7 7l-7 -7z" ${fill}/>`;
-    else shape = `<circle cx="${cx}" cy="${cy}" r="5.5" ${fill}/>`;
+    if (d.date_precision === "year") shape = `<rect x="${x(d.start_year)}" y="${cy - 3.5}" width="${Math.max(5, x(d.start_year + 1) - x(d.start_year))}" height="7" rx="3.5" opacity=".6" ${fill}/>`;
+    else if (d.is_regulation) shape = `<path d="M${cx} ${cy - 5}l5 5l-5 5l-5 -5z" ${fill}/>`;
+    else shape = `<circle cx="${cx}" cy="${cy}" r="4" ${fill}/>`;
     const ring = shape.replace(/ (class|fill)="[^"]*"/, ' fill="none" class="ring"');
     s += `<g class="mark${state.focusDoc === d.id ? " focus" : ""}" data-id="${esc(d.id)}"><title>${esc(when(d))}: ${esc(d.title)}</title>${shape}${ring}</g>`;
   }
@@ -877,7 +968,7 @@ function render() {
 }
 async function main() {
   initTheme(); setPlayLabel(false);
-  setupGlobe(); resize(); loadLand();
+  setupGlobe(); resize(); loadGeo();
   try {
     const get = f => fetch(DATA + f).then(r => { if (!r.ok) throw new Error(f); return r.json(); });
     [docs, sites, conns] = await Promise.all([get("documents.json"), get("sites.geojson"), get("connections.geojson")]);
@@ -888,6 +979,7 @@ async function main() {
   const ys = docs.flatMap(d => [d.start_year, d.end_year ?? d.start_year]);
   state.full = [Math.floor(Math.min(...ys) / 10) * 10, Math.ceil((Math.max(...ys) + 1) / 10) * 10];
   state.win = [...state.full];
+  G.yearRange = [Math.min(...docs.map(d => d.start_year)), Math.max(...docs.map(d => d.start_year))];
   document.getElementById("stage").setAttribute("aria-label", `Globe of kepone records, ${sites.features.length} places`);
   document.getElementById("btn-moment").onclick = () => setMode("moment");
   document.getElementById("btn-all").onclick = () => setMode("all");
