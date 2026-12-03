@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Mapping Toxic Entanglements</title>
 <style>
   :root {
@@ -50,7 +50,8 @@
   /* globe stage */
   main { display: grid; grid-template-columns: 1fr 420px; min-height: 0; }
   #stage-wrap { position: relative; min-height: 0; overflow: hidden; }
-  #stage { position: absolute; inset: 0; outline: none; touch-action: none; cursor: grab; user-select: none; }
+  #stage, #stage * { touch-action: none; }
+  #stage { position: absolute; inset: 0; outline: none; cursor: grab; user-select: none; }
   #stage.dragging { cursor: grabbing; }
   #stage:focus-visible { box-shadow: inset 0 0 0 2px var(--lumesec); }
   #globe { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
@@ -126,6 +127,7 @@
   .tl-bar .btn svg { width: 12px; height: 12px; }
   .tl-bar .range { color: var(--foreground); font-family: var(--mono); font-weight: 500; }
   .tl-bar .help { margin-left: 4px; }
+  .tl-bar .build { margin-left: auto; font: 10.5px var(--mono); opacity: .6; }
   #tl { width: 100%; display: block; cursor: crosshair; }
   #tl text { font: 10px var(--sans); fill: var(--muted-foreground); }
   #tl .lane-label { font-weight: 500; fill: var(--foreground); }
@@ -138,11 +140,34 @@
   #tl .mark { cursor: pointer; }
   #tl .mark .ring { stroke: var(--card); stroke-width: 1.5; }
   #tl .mark.focus .ring { stroke: var(--foreground); stroke-width: 2; }
+  .legend-toggle { display: none; }
+  #tl { touch-action: pan-y; }
   @media (max-width: 900px) {
-    main { grid-template-columns: 1fr; grid-template-rows: 60vh auto; }
+    main { grid-template-columns: 1fr; grid-template-rows: 58vh auto; }
     aside { border-left: 0; border-top: 1px solid var(--border); }
     body { height: auto; }
     .hint { display: none; }
+  }
+  @media (max-width: 900px), (pointer: coarse) {   /* phones and touch screens: fewer, smaller controls over the map */
+    .topbar { padding: 10px 14px; gap: 8px; flex-wrap: nowrap; }
+    .brand p, .badge-proto { display: none; }
+    .brand h1 { font-size: 15px; }
+    .seg button { font-size: 12px; padding: 4px 9px; white-space: nowrap; }
+    .header-actions { flex: none; }
+    .stats { display: none; }
+    .viewtoggle { left: 10px; top: 10px; transform: none; }
+    .controls { right: 10px; top: 10px; }
+    .controls #z-in, .controls #z-out { display: none; }   /* pinch to zoom instead */
+    .legend { left: 10px; bottom: 10px; padding: 4px; max-width: calc(100% - 20px); }
+    .legend-toggle { display: inline-flex; gap: 4px; align-items: center; border: 0; background: transparent; font-size: 12px; font-weight: 500; padding: 4px 8px; cursor: pointer; color: var(--foreground); }
+    .legend .legend-body { display: none; padding: 2px 8px 6px; }
+    .legend.open .legend-body { display: block; }
+    .legend .note { display: none; }
+    .mlabel { font-size: 11px; }
+    #timeline { padding: 6px 10px 8px; }
+    .tl-bar .help { display: none; }
+    .cards { padding: 10px; }
+    .panel-head { padding: 12px 14px 10px; }
   }
 </style>
 </head>
@@ -188,6 +213,7 @@
     <button class="btn" id="btn-reset">All years</button>
     <span class="help">Drag across the timeline to choose years.</span>
     <span>Showing <span class="range" id="range-label"></span></span>
+    <span class="build" title="Version of this page">v3 Dec</span>
   </div>
   <svg id="tl" role="img" aria-label="Timeline of records"></svg>
 </section>
@@ -463,6 +489,10 @@ function vrings(obj) { return obj.vr || (obj.vr = obj.rings.map(r => r.map(([lon
 
 function resize() {
   const r = canvas.getBoundingClientRect();
+  if (!G.sized && r.width) {   // first layout: phones start closer in, so the map fills the screen
+    G.sized = true;
+    if (r.width < 700) { G.zoom = G.home.zoom = 2.3; G.lon = G.home.lon = -35; G.lat = G.home.lat = 22; }
+  }
   G.dpr = Math.min(2, window.devicePixelRatio || 1);
   G.w = r.width; G.h = r.height;
   canvas.width = Math.round(r.width * G.dpr); canvas.height = Math.round(r.height * G.dpr);
@@ -711,7 +741,7 @@ function syncMarkers(siteFC) {
       btn.className = "marker"; btn.type = "button";
       btn.innerHTML = '<span class="halo"></span><span class="dot"></span>';
       const label = document.createElement("div"); label.className = "mlabel";
-      btn.onclick = ev => { ev.stopPropagation(); selectSite(name); };
+      btn.onclick = ev => { ev.stopPropagation(); if (performance.now() - (G.pinchedAt || 0) > 400) selectSite(name); };
       btn.onmouseenter = () => showChip(name);
       btn.onmouseleave = () => showChip(null);
       btn.onfocus = () => { showChip(name); if (isGlobe()) flyTo(m.lat, m.lon); };
@@ -808,8 +838,8 @@ function ripple(name) {
   m.btn.classList.remove("pop"); void m.btn.offsetWidth; m.btn.classList.add("pop");
   kick();
 }
-function hitArc(x, y) {
-  let best = null, bd = 64;
+function hitArc(x, y, radius = 8) {
+  let best = null, bd = radius * radius;
   for (const a of G.arcs) for (let i = 0; i < a.screen.length; i += 2) {
     const d = (a.screen[i] - x) ** 2 + (a.screen[i + 1] - y) ** 2;
     if (d < bd) { bd = d; best = a; }
@@ -842,16 +872,61 @@ function setView(mode) {
 }
 function setupGlobe() {
   const stage = document.getElementById("stage");
-  let last = null, moved = 0;
+  let last = null, moved = 0, pinch = null, lastTap = null;
+  const touches = new Map();   // active pointers, for pinch zoom
+  const local = ev => { const r = stage.getBoundingClientRect(); return { x: ev.clientX - r.left, y: ev.clientY - r.top }; };
+  const pinchState = tl => {
+    const r = stage.getBoundingClientRect(), a = tl[0], b = tl[1];
+    const ax = a.clientX - r.left, ay = a.clientY - r.top, bx = b.clientX - r.left, by = b.clientY - r.top;
+    return { d: Math.hypot(ax - bx, ay - by), x: (ax + bx) / 2, y: (ay + by) / 2 };
+  };
+  /* two-finger pinch: touch events, which every mobile browser delivers reliably */
+  stage.addEventListener("touchstart", ev => {
+    if (ev.touches.length < 2) return;
+    ev.preventDefault();
+    G.fly = null; G.vx = G.vy = 0; G.dragging = false; stage.classList.remove("dragging");
+    moved = 99; pinch = pinchState(ev.touches); G.pinchedAt = performance.now();
+  }, { passive: false });
+  stage.addEventListener("touchmove", ev => {
+    ev.preventDefault();                   // never scroll or zoom the page from the map
+    if (!pinch || ev.touches.length < 2) return;
+    const now = pinchState(ev.touches);
+    if (pinch.d > 0) zoomAt(now.d / pinch.d, now.x, now.y);
+    pan(now.x - pinch.x, now.y - pinch.y);
+    pinch = now; G.pinchedAt = performance.now(); G.dirty = true; kick();
+  }, { passive: false });
+  const touchEnd = ev => {
+    if (!pinch) return;
+    if (ev.touches.length >= 2) { pinch = pinchState(ev.touches); return; }
+    pinch = null; G.vx = G.vy = 0; G.pinchedAt = performance.now();
+    if (ev.touches.length === 1) {         // one finger left: carry on panning from where it is
+      const t = ev.touches[0];
+      last = { x: t.clientX, y: t.clientY, t: performance.now() }; G.dragging = true;
+    }
+    scheduleDots(); kick();
+  };
+  stage.addEventListener("touchend", touchEnd);
+  stage.addEventListener("touchcancel", touchEnd);
+  for (const t of ["gesturestart", "gesturechange"]) document.addEventListener(t, e => e.preventDefault(), { passive: false });
   stage.addEventListener("pointerdown", ev => {
-    if (ev.target.closest(".marker")) return;
+    const onMarker = !!ev.target.closest(".marker");
+    if (onMarker && ev.pointerType !== "touch") return;   // a click on a place
+    if (ev.pointerType === "touch") {
+      touches.set(ev.pointerId, local(ev));
+      if (touches.size > 1 || pinch) { moved = 99; return; }   // extra fingers belong to the pinch (touch events below)
+      if (onMarker) return;                // a single finger on a place is a tap on it
+    }
+    try { stage.setPointerCapture(ev.pointerId); } catch {}
+    G.fly = null; G.vx = G.vy = 0;
     last = { x: ev.clientX, y: ev.clientY, t: performance.now() }; moved = 0;
-    G.dragging = true; G.fly = null; G.vx = G.vy = 0;
-    stage.setPointerCapture(ev.pointerId); stage.classList.add("dragging");
+    G.dragging = true; stage.classList.add("dragging");
   });
   stage.addEventListener("pointermove", ev => {
     const r = stage.getBoundingClientRect(), x = ev.clientX - r.left, y = ev.clientY - r.top;
+    if (touches.has(ev.pointerId)) touches.set(ev.pointerId, { x, y });
+    if (pinch) return;                     // the pinch handler moves the map
     if (!G.dragging) {
+      if (ev.pointerType === "touch") return;
       const a = hitArc(x, y), key = a ? a.key : null;
       if (key !== G.hoverArc) { G.hoverArc = key; G.dirty = true; kick(); }
       stage.style.cursor = key ? "pointer" : "";
@@ -867,13 +942,24 @@ function setupGlobe() {
     G.dirty = true; kick();
   });
   const end = ev => {
+    touches.delete(ev.pointerId);
+    if (pinch || moved === 99 && ev.pointerType === "touch") {
+      if (!touches.size) { G.dragging = false; stage.classList.remove("dragging"); G.vx = G.vy = 0; }
+      return;
+    }
     if (!G.dragging) return;
     G.dragging = false; stage.classList.remove("dragging");
     if (performance.now() - last.t > 80 || reducedMotion()) G.vx = G.vy = 0;
-    if (moved < 5) {   // a tap: pick a connection, or clear the selection
+    if (moved < 5) {   // a tap: double-tap zooms in; a single tap picks a connection or clears the selection
       G.vx = G.vy = 0;
-      const r = stage.getBoundingClientRect(), a = hitArc(ev.clientX - r.left, ev.clientY - r.top);
-      state.sel = a ? { type: "conn", key: a.key } : null; state.focusDoc = null; render();
+      const p = local(ev), now = performance.now();
+      if (lastTap && now - lastTap.t < 320 && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 30) {
+        lastTap = null; zoomAt(1.8, p.x, p.y);
+      } else {
+        lastTap = { ...p, t: now };
+        const a = hitArc(p.x, p.y, ev.pointerType === "touch" ? 16 : 8);
+        state.sel = a ? { type: "conn", key: a.key } : null; state.focusDoc = null; render();
+      }
     }
     scheduleDots(); kick();
   };
@@ -956,6 +1042,7 @@ function renderLegend() {
   const ramp = `<div class="row"><span class="ramp" style="background:linear-gradient(90deg,${YEAR_RAMP.join(",")})"></span></div>
     <div class="ramp-labels"><span>${a} · earlier</span><span>later · ${b}</span></div>`;
   const lines = `<strong>Lines: when two places were first linked</strong>${ramp}`;
+  const toggle = `<button class="legend-toggle" aria-expanded="${!!G.legendOpen}">Legend <span aria-hidden="true">${G.legendOpen ? "▴" : "▾"}</span></button>`;
   if (state.mode === "all") {
     el.innerHTML = lines + '<strong style="margin-top:8px">When places first appear</strong>' +
       ERAS.map(e => `<div class="row"><span class="sw" style="background:${e.light}"></span><span>${esc(e.label)}</span></div>`).join("");
@@ -963,6 +1050,9 @@ function renderLegend() {
     el.innerHTML = lines + '<div class="row" style="margin-top:8px"><span class="sw" style="background:var(--lumesec)"></span><span>Place · size = records in the selected years</span></div>' +
       '<div class="note">Lines join places named in the same record. Small sites are shown to within about 5 km.</div>';
   }
+  el.innerHTML = toggle + `<div class="legend-body">${el.innerHTML}</div>`;
+  el.classList.toggle("open", !!G.legendOpen);
+  el.querySelector(".legend-toggle").onclick = () => { G.legendOpen = !G.legendOpen; renderLegend(); };
 }
 
 /* ---------- panel ---------- */
@@ -1013,6 +1103,7 @@ function lanes() {
 function renderTimeline() {
   const svg = document.getElementById("tl");
   const W = svg.clientWidth || 800, L = lanes(), H = TL.top + L.length * TL.lane + 14;
+  TL.left = W < 600 ? 84 : 112;
   svg.setAttribute("height", H); svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
   const [y0, y1] = state.full, x = y => TL.left + (y - y0) / (y1 - y0) * (W - TL.left - TL.right);
   const xInv = px => y0 + (px - TL.left) / (W - TL.left - TL.right) * (y1 - y0);
@@ -1028,7 +1119,8 @@ function renderTimeline() {
   } else {
     s += `<rect class="brush" x="${x(state.win[0])}" y="${TL.top - 6}" width="${Math.max(2, x(state.win[1] + 1) - x(state.win[0]))}" height="${bandH}" rx="4"/>`;
   }
-  for (let y = Math.ceil(y0 / 10) * 10; y <= y1; y += 10) {
+  const every = W < 600 ? 20 : 10;
+  for (let y = Math.ceil(y0 / every) * every; y <= y1; y += every) {
     s += `<line class="grid" x1="${x(y)}" x2="${x(y)}" y1="${TL.top - 6}" y2="${TL.top + L.length * TL.lane - 2}"/>` +
          `<text class="axis" x="${x(y)}" y="${H - 2}" text-anchor="middle">${y}</text>`;
   }
