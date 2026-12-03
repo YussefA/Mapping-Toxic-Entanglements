@@ -86,6 +86,7 @@
   .legend .ramp { display: block; flex: 1; width: 100%; height: 6px; border-radius: 3px; }
   .legend .ramp-labels { display: flex; justify-content: space-between; font: 10.5px var(--mono); color: var(--muted-foreground); }
   .legend .note { color: var(--muted-foreground); margin-top: 6px; font-size: 11.5px; }
+  .viewtoggle { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); z-index: 2; border: 1px solid var(--border); }
   .hint { position: absolute; right: 14px; bottom: 14px; font-size: 11.5px; color: var(--muted-foreground); z-index: 2; pointer-events: none; }
 
   /* panel */
@@ -137,11 +138,34 @@
   #tl .mark { cursor: pointer; }
   #tl .mark .ring { stroke: var(--card); stroke-width: 1.5; }
   #tl .mark.focus .ring { stroke: var(--foreground); stroke-width: 2; }
+  .legend-toggle { display: none; }
+  #tl { touch-action: pan-y; }
   @media (max-width: 900px) {
-    main { grid-template-columns: 1fr; grid-template-rows: 60vh auto; }
+    main { grid-template-columns: 1fr; grid-template-rows: 58vh auto; }
     aside { border-left: 0; border-top: 1px solid var(--border); }
     body { height: auto; }
     .hint { display: none; }
+  }
+  @media (max-width: 700px) {   /* phones: fewer, smaller controls over the map */
+    .topbar { padding: 10px 14px; gap: 8px; flex-wrap: nowrap; }
+    .brand p, .badge-proto { display: none; }
+    .brand h1 { font-size: 15px; }
+    .seg button { font-size: 12px; padding: 4px 9px; white-space: nowrap; }
+    .header-actions { flex: none; }
+    .stats { display: none; }
+    .viewtoggle { left: 10px; top: 10px; transform: none; }
+    .controls { right: 10px; top: 10px; }
+    .controls #z-in, .controls #z-out { display: none; }   /* pinch to zoom instead */
+    .legend { left: 10px; bottom: 10px; padding: 4px; max-width: calc(100% - 20px); }
+    .legend-toggle { display: inline-flex; gap: 4px; align-items: center; border: 0; background: transparent; font-size: 12px; font-weight: 500; padding: 4px 8px; cursor: pointer; color: var(--foreground); }
+    .legend .legend-body { display: none; padding: 2px 8px 6px; }
+    .legend.open .legend-body { display: block; }
+    .legend .note { display: none; }
+    .mlabel { font-size: 11px; }
+    #timeline { padding: 6px 10px 8px; }
+    .tl-bar .help { display: none; }
+    .cards { padding: 10px; }
+    .panel-head { padding: 12px 14px 10px; }
   }
 </style>
 </head>
@@ -173,7 +197,11 @@
       <button id="z-home" aria-label="Reset view"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
     </div>
     <div class="floating legend" id="legend"></div>
-    <div class="hint">Drag to move · scroll to zoom</div>
+    <div class="hint" id="hint">Drag to move · scroll to zoom</div>
+    <div class="viewtoggle seg" role="group" aria-label="Map view">
+      <button id="v-flat" aria-pressed="true">Flat map</button>
+      <button id="v-globe" aria-pressed="false">Globe</button>
+    </div>
   </section>
   <aside id="panel" aria-live="polite"></aside>
 </main>
@@ -354,15 +382,27 @@ function buildBorders(features, step) {
   }).sort((a, b) => b.area - a.area);
 }
 
-/* ---------- flat map ---------- */
+/* ---------- map: flat (equirectangular) or globe (orthographic) ---------- */
+const DEG = Math.PI / 180;
+const vec = (lat, lon) => { const p = lat * DEG, l = lon * DEG; return [Math.cos(p) * Math.cos(l), Math.cos(p) * Math.sin(l), Math.sin(p)]; };
+function slerp(a, b, t, ang) {
+  if (ang < 1e-6) return a.slice();
+  const s = Math.sin(ang), wa = Math.sin((1 - t) * ang) / s, wb = Math.sin(t * ang) / s;
+  return [a[0] * wa + b[0] * wb, a[1] * wa + b[1] * wb, a[2] * wa + b[2] * wb];
+}
 const G = {
-  lon: -25, lat: 25, zoom: 1.35, home: { lon: -25, lat: 25, zoom: 1.35 },
+  mode: "flat",
+  // flat view
+  lon: -25, lat: 25, zoom: 1.35, home: { lon: -25, lat: 25, zoom: 1.35 }, k: 1,
+  // globe view
+  glon: -38, glat: 20, gzoom: 1, ghome: { lon: -38, lat: 20 }, R: 1, cx: 0, cy: 0, basis: null,
   vx: 0, vy: 0, fly: null, dragging: false,
-  w: 0, h: 0, dpr: 1, k: 1,
-  landPolys: null, dots: null, coast: null, countries: null, states: null, rebuildTimer: 0,
+  w: 0, h: 0, dpr: 1,
+  landPolys: null, dots: null, gdots: null, coast: null, countries: null, states: null, rebuildTimer: 0,
   palette: null, dirty: true, raf: 0,
   arcs: [], arcAnim: 0, ripples: [], markers: new Map(), hoverArc: null, lastActiveSites: new Set(),
 };
+const isGlobe = () => G.mode === "globe";
 const canvas = document.getElementById("globe");
 const ctx = canvas.getContext("2d");
 
@@ -371,12 +411,13 @@ function palette() {
   const cs = getComputedStyle(document.documentElement);
   const v = n => cs.getPropertyValue(n).trim();
   G.palette = { land: v("--land"), border: v("--border"), card: v("--card"), accent: v("--lumesec"),
-    soft: v("--lumesec-soft"), fg: v("--foreground"), dark: false, font: getComputedStyle(document.body).fontFamily };
+    soft: v("--lumesec-soft"), fg: v("--foreground"), font: getComputedStyle(document.body).fontFamily };
   return G.palette;
 }
 function rgb(hex) { const h = hex.replace("#", ""); const n = parseInt(h.length === 3 ? h.replace(/./g, c => c + c) : h, 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; }
 const rgba = (hex, a) => { const [r, g, b] = rgb(hex); return `rgba(${r},${g},${b},${a})`; };
 
+/* flat projection */
 const baseK = () => Math.min(G.w / (BOUNDS.east - BOUNDS.west), G.h / (BOUNDS.north - BOUNDS.south));
 const X = lon => G.w / 2 + (lon - G.lon) * G.k;
 const Y = lat => G.h / 2 - (lat - G.lat) * G.k;
@@ -386,28 +427,69 @@ function clampView() {
   G.lon = BOUNDS.east - BOUNDS.west <= 2 * hw ? 0 : clamp(G.lon, BOUNDS.west + hw, BOUNDS.east - hw);
   G.lat = BOUNDS.north - BOUNDS.south <= 2 * hh ? (BOUNDS.north + BOUNDS.south) / 2 : clamp(G.lat, BOUNDS.south + hh, BOUNDS.north - hh);
 }
+/* globe projection */
+function updateGlobe() {
+  G.cx = G.w / 2; G.cy = G.h / 2; G.R = Math.min(G.w, G.h) * 0.42 * G.gzoom;
+  const p = G.glat * DEG, l = G.glon * DEG, cp = Math.cos(p), sp = Math.sin(p), cl = Math.cos(l), sl = Math.sin(l);
+  G.basis = [[-sl, cl, 0], [-sp * cl, -sp * sl, cp], [cp * cl, cp * sl, sp]];   // east, north, toward viewer
+}
+function projV(v, out) {
+  const [e, n, c] = G.basis;
+  out.x = v[0] * e[0] + v[1] * e[1] + v[2] * e[2];
+  out.y = v[0] * n[0] + v[1] * n[1] + v[2] * n[2];
+  out.z = v[0] * c[0] + v[1] * c[1] + v[2] * c[2];
+  out.sx = G.cx + out.x * G.R; out.sy = G.cy - out.y * G.R;
+  return out;
+}
+/* any lon/lat to screen: { x, y, op } where op fades points on the far side of the globe */
+const _pt = {};
+function toScreen(lon, lat) {
+  if (!isGlobe()) return { x: X(lon), y: Y(lat), op: 1 };
+  projV(vec(lat, lon), _pt);
+  return { x: _pt.sx, y: _pt.sy, op: smoothstep(0.08, 0.22, _pt.z), z: _pt.z };
+}
+const pxPerDeg = () => isGlobe() ? G.R * DEG : G.k;
+
 function viewBox(margin = 0) {
   const hw = G.w / 2 / G.k * (1 + margin), hh = G.h / 2 / G.k * (1 + margin);
   return [Math.max(BOUNDS.west, G.lon - hw), Math.min(BOUNDS.east, G.lon + hw), Math.max(BOUNDS.south, G.lat - hh), Math.min(BOUNDS.north, G.lat + hh)];
 }
-/* dots ~4.5 px apart on screen: rebuilt (shortly after the view settles) when zooming or panning far */
+/* flat: dots ~4.5 px apart on screen, rebuilt shortly after the view settles. globe: one fixed lattice. */
 function wantedSpacing() { return clamp(4.5 / G.k, 0.08, 1.6); }
 function needDots() {
-  if (!G.landPolys) return false;
+  if (!G.landPolys || isGlobe()) return false;
   const d = G.dots, v = viewBox();
   if (!d) return true;
   const r = d.spacing / wantedSpacing();
   return r > 1.3 || r < 0.75 || v[0] < d.box[0] || v[1] > d.box[1] || v[2] < d.box[2] || v[3] > d.box[3];
 }
 function scheduleDots(now) {
+  if (isGlobe()) { if (G.landPolys && !G.gdots) { G.gdots = buildGlobeDots(); G.dirty = true; kick(); } return; }
   if (!needDots()) return;
   clearTimeout(G.rebuildTimer);
   const run = () => { const b = viewBox(0.6); G.dots = buildDots(wantedSpacing(), ...b); G.dirty = true; kick(); };
   if (now || !G.dots) run(); else G.rebuildTimer = setTimeout(run, 140);
 }
+function buildGlobeDots(spacing = 1.15) {
+  const pts = [];
+  for (let lat = -85 + spacing / 2; lat < 85; lat += spacing) {
+    const n = Math.max(1, Math.round(360 * Math.cos(lat * DEG) / spacing));
+    const off = (Math.abs(Math.round(lat / spacing)) % 2) * 0.5;
+    for (let k = 0; k < n; k++) {
+      const lon = -180 + (k + off) * 360 / n;
+      if (isLand(lon, lat)) pts.push(...vec(lat, lon));
+    }
+  }
+  return new Float32Array(pts);
+}
+function vrings(obj) { return obj.vr || (obj.vr = obj.rings.map(r => r.map(([lon, lat]) => vec(lat, lon)))); }
 
 function resize() {
   const r = canvas.getBoundingClientRect();
+  if (!G.sized && r.width) {   // first layout: phones start closer in, so the map fills the screen
+    G.sized = true;
+    if (r.width < 700) { G.zoom = G.home.zoom = 2.3; G.lon = G.home.lon = -35; G.lat = G.home.lat = 22; }
+  }
   G.dpr = Math.min(2, window.devicePixelRatio || 1);
   G.w = r.width; G.h = r.height;
   canvas.width = Math.round(r.width * G.dpr); canvas.height = Math.round(r.height * G.dpr);
@@ -422,12 +504,12 @@ function frame(t) {
   let moving = false;
   if (G.fly) {
     const f = G.fly, k = clamp((t - f.t0) / f.ms, 0, 1), e = 1 - Math.pow(1 - k, 3);
-    G.lon = f.lon0 + (f.lon1 - f.lon0) * e; G.lat = f.lat0 + (f.lat1 - f.lat0) * e;
-    G.zoom = f.z0 + (f.z1 - f.z0) * e;
+    if (f.globe) { G.glon = f.lon0 + f.dlon * e; G.glat = f.lat0 + (f.lat1 - f.lat0) * e; G.gzoom = f.z0 + (f.z1 - f.z0) * e; }
+    else { G.lon = f.lon0 + (f.lon1 - f.lon0) * e; G.lat = f.lat0 + (f.lat1 - f.lat0) * e; G.zoom = f.z0 + (f.z1 - f.z0) * e; }
     if (k >= 1) { G.fly = null; scheduleDots(); }
     moving = true; G.dirty = true;
   } else if (!G.dragging && (Math.abs(G.vx) > 2 || Math.abs(G.vy) > 2)) {
-    G.lon -= G.vx * dt / G.k; G.lat += G.vy * dt / G.k;
+    pan(G.vx * dt, G.vy * dt);
     const decay = Math.pow(0.03, dt); G.vx *= decay; G.vy *= decay;
     if (Math.abs(G.vx) <= 2 && Math.abs(G.vy) <= 2) scheduleDots();
     moving = true; G.dirty = true;
@@ -440,8 +522,13 @@ function frame(t) {
   if (G.dirty) { draw(); G.dirty = false; }
   if (moving) kick();
 }
+/* drag by (dx, dy) screen pixels: the flat map pans, the globe turns */
+function pan(dx, dy) {
+  if (isGlobe()) { G.glon -= dx / (G.R * DEG); G.glat = clamp(G.glat + dy / (G.R * DEG), -70, 70); }
+  else { G.lon -= dx / G.k; G.lat += dy / G.k; clampView(); }
+}
 
-function strokeRings(rings) {
+function strokeFlat(rings) {
   for (const ring of rings) {
     let prev = null;
     for (const [lon, lat] of ring) {
@@ -451,105 +538,171 @@ function strokeRings(rings) {
     }
   }
 }
+function strokeGlobe(vr) {
+  const pt = {};
+  for (const ring of vr) {
+    let pen = false;
+    for (const v of ring) { projV(v, pt); if (pt.z > 0) { pen ? ctx.lineTo(pt.sx, pt.sy) : ctx.moveTo(pt.sx, pt.sy); pen = true; } else pen = false; }
+  }
+}
+function strokeRegions(list, every) {
+  if (isGlobe()) for (const c of list) strokeGlobe(vrings(c));
+  else for (const c of list) strokeFlat(c.rings);
+}
+
 function draw() {
   const P = palette();
-  clampView();
+  clampView(); updateGlobe();
   ctx.setTransform(G.dpr, 0, 0, G.dpr, 0, 0);
   ctx.clearRect(0, 0, G.w, G.h);
-  const [vw, ve, vs, vn] = viewBox(0.05);
+  const rip = G.ripples.map(r => { const s = toScreen(r.lon, r.lat); return { x: s.x, y: s.y, on: s.op > 0.5, rad: 6 + r.age * 110, fade: 1 - r.age / 1.1 }; }).filter(r => r.on);
+  const glowAt = (x, y) => {
+    let g = 0;
+    for (const r of rip) { const d = Math.hypot(x - r.x, y - r.y); if (d < r.rad + 12) g = Math.max(g, Math.max(0, 1 - Math.abs(d - r.rad) / 10) * r.fade); }
+    return g;
+  };
+  const lit = [];
 
-  // land dots, lit by ripples around a place
-  if (G.dots) {
+  if (isGlobe()) {
+    const { cx, cy, R } = G;
+    const atm = ctx.createRadialGradient(cx, cy, R * 0.97, cx, cy, R * 1.13);
+    atm.addColorStop(0, rgba(P.soft, 0.6)); atm.addColorStop(1, rgba(P.soft, 0));
+    ctx.fillStyle = atm; ctx.beginPath(); ctx.arc(cx, cy, R * 1.13, 0, Math.PI * 2); ctx.arc(cx, cy, R, 0, Math.PI * 2, true); ctx.fill();
+    ctx.fillStyle = "rgba(0,0,0,.018)"; ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.fill();
+    // graticule
+    ctx.strokeStyle = "rgba(0,0,0,.05)"; ctx.lineWidth = 1; ctx.beginPath();
+    const grat = [];
+    for (let lat = -60; lat <= 60; lat += 30) grat.push(Array.from({ length: 121 }, (_, i) => vec(lat, -180 + i * 3)));
+    for (let lon = -180; lon < 180; lon += 30) grat.push(Array.from({ length: 61 }, (_, i) => vec(-90 + i * 3, lon)));
+    strokeGlobe(grat); ctx.stroke();
+    // land dots, shaded toward the limb
+    if (G.gdots) {
+      const d = G.gdots, [e, n, c] = G.basis, levels = 6, size = 1.6;
+      const buckets = Array.from({ length: levels }, () => []);
+      for (let i = 0; i < d.length; i += 3) {
+        const x = d[i], y = d[i + 1], z = d[i + 2];
+        const vz = x * c[0] + y * c[1] + z * c[2];
+        if (vz < 0.06) continue;
+        const sx = cx + (x * e[0] + y * e[1] + z * e[2]) * R, sy = cy - (x * n[0] + y * n[1] + z * n[2]) * R;
+        const g = rip.length ? glowAt(sx, sy) : 0;
+        if (g > 0.05) lit.push(sx, sy, g, size);
+        else buckets[Math.min(levels - 1, Math.floor(Math.pow(vz, 0.6) * levels))].push(sx, sy);
+      }
+      buckets.forEach((b, k) => {
+        if (!b.length) return;
+        ctx.fillStyle = rgba(P.land, 0.25 + 0.75 * (k + 0.5) / levels);
+        ctx.beginPath();
+        for (let i = 0; i < b.length; i += 2) ctx.rect(b[i] - size / 2, b[i + 1] - size / 2, size, size);
+        ctx.fill();
+      });
+    }
+  } else if (G.dots) {
+    const [vw, ve, vs, vn] = viewBox(0.05);
     const d = G.dots.pts, size = clamp(G.dots.spacing * G.k * 0.4, 1.3, 3.2);
-    const rip = G.ripples.map(r => ({ x: X(r.lon), y: Y(r.lat), rad: 6 + r.age * 110, fade: 1 - r.age / 1.1 }));
-    const lit = [];
     ctx.fillStyle = rgba(P.land, 0.75);
     ctx.beginPath();
     for (let i = 0; i < d.length; i += 2) {
       const lon = d[i], lat = d[i + 1];
       if (lon < vw || lon > ve || lat < vs || lat > vn) continue;
       const x = X(lon), y = Y(lat);
-      let glow = 0;
-      for (const r of rip) {
-        const dd = Math.hypot(x - r.x, y - r.y);
-        if (dd < r.rad + 12) glow = Math.max(glow, Math.max(0, 1 - Math.abs(dd - r.rad) / 10) * r.fade);
-      }
-      if (glow > 0.05) lit.push(x, y, glow);
+      const g = rip.length ? glowAt(x, y) : 0;
+      if (g > 0.05) lit.push(x, y, g, size);
       else ctx.rect(x - size / 2, y - size / 2, size, size);
     }
     ctx.fill();
-    for (let i = 0; i < lit.length; i += 3) {
-      ctx.fillStyle = rgba(P.accent, Math.min(1, 0.35 + lit[i + 2]));
-      const s = size + lit[i + 2] * 1.5;
-      ctx.fillRect(lit[i] - s / 2, lit[i + 1] - s / 2, s, s);
-    }
   }
+  for (let i = 0; i < lit.length; i += 4) {
+    ctx.fillStyle = rgba(P.accent, Math.min(1, 0.35 + lit[i + 2]));
+    const s = lit[i + 3] + lit[i + 2] * 1.5;
+    ctx.fillRect(lit[i] - s / 2, lit[i + 1] - s / 2, s, s);
+  }
+
   // coastline, country borders, and US states once zoomed in
-  if (G.coast) { ctx.strokeStyle = rgba(P.land, 0.45); ctx.lineWidth = 0.7; ctx.beginPath(); strokeRings(G.coast); ctx.stroke(); }
-  if (G.countries) {
-    ctx.strokeStyle = rgba(P.land, 0.6); ctx.lineWidth = 0.6;
-    ctx.beginPath(); for (const c of G.countries) strokeRings(c.rings); ctx.stroke();
+  if (G.coast) {
+    ctx.strokeStyle = rgba(P.land, isGlobe() ? 0.3 : 0.45); ctx.lineWidth = 0.7; ctx.beginPath();
+    if (isGlobe()) strokeGlobe(G.coastV || (G.coastV = G.coast.map(r => r.map(([lon, lat]) => vec(lat, lon))))); else strokeFlat(G.coast);
+    ctx.stroke();
   }
-  if (G.states && G.zoom >= 2) {
-    ctx.strokeStyle = rgba(P.land, 0.45 * smoothstep(2, 2.6, G.zoom)); ctx.lineWidth = 0.5;
-    ctx.setLineDash([2, 2]); ctx.beginPath(); for (const c of G.states) strokeRings(c.rings); ctx.stroke(); ctx.setLineDash([]);
+  if (G.countries) { ctx.strokeStyle = rgba(P.land, 0.6); ctx.lineWidth = 0.6; ctx.beginPath(); strokeRegions(G.countries); ctx.stroke(); }
+  const zs = isGlobe() ? G.gzoom * 1.6 : G.zoom;   // comparable zoom for when states appear
+  if (G.states && zs >= 2) {
+    ctx.strokeStyle = rgba(P.land, 0.45 * smoothstep(2, 2.6, zs)); ctx.lineWidth = 0.5;
+    ctx.setLineDash([2, 2]); ctx.beginPath(); strokeRegions(G.states); ctx.stroke(); ctx.setLineDash([]);
   }
+  if (isGlobe()) { ctx.strokeStyle = P.border; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(G.cx, G.cy, Math.max(0, G.R - 0.5), 0, Math.PI * 2); ctx.stroke(); }
 
   drawArcs(P);
   const taken = placeMarkers();
-  drawRegionLabels(P, taken);
+  drawRegionLabels(P, taken, zs);
 }
 
 /* country names (and US state names when zoomed in), skipped where they would collide */
-function drawRegionLabels(P, taken) {
-  const boxes = taken.slice();
+function drawRegionLabels(P, taken, zs) {
+  const boxes = taken.slice(), ppd = pxPerDeg();
   const put = (list, minPx, font, color, upper) => {
     ctx.font = font; ctx.fillStyle = color; ctx.textAlign = "center"; ctx.textBaseline = "middle";
     for (const c of list) {
-      if (!c.label || !c.name || c.area * G.k * G.k < minPx) continue;
-      const x = X(c.label[0]), y = Y(c.label[1]);
-      if (x < 0 || x > G.w || y < 0 || y > G.h) continue;
+      if (!c.label || !c.name || c.area * ppd * ppd < minPx) continue;
+      const s = toScreen(c.label[0], c.label[1]);
+      if (s.op < 0.6 || (isGlobe() && s.z < 0.3) || s.x < 0 || s.x > G.w || s.y < 0 || s.y > G.h) continue;
       const text = upper ? c.name.toUpperCase() : c.name;
       const w = ctx.measureText(text).width + (upper ? text.length * 0.6 : 0), h = 12;
-      const box = [x - w / 2 - 3, y - h / 2 - 2, x + w / 2 + 3, y + h / 2 + 2];
+      const box = [s.x - w / 2 - 3, s.y - h / 2 - 2, s.x + w / 2 + 3, s.y + h / 2 + 2];
       if (boxes.some(b => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) continue;
       boxes.push(box);
-      ctx.fillText(text, x, y);
+      ctx.fillText(text, s.x, s.y);
     }
   };
   if ("letterSpacing" in ctx) ctx.letterSpacing = "0.6px";
   if (G.countries) put(G.countries, 2200, "500 9.5px " + P.font, rgba(P.fg, 0.42), true);
   if ("letterSpacing" in ctx) ctx.letterSpacing = "0px";
-  if (G.states && G.zoom >= 2.6) put(G.states, 900, "italic 9.5px " + P.font, rgba(P.fg, 0.4), false);
+  if (G.states && zs >= 2.6) put(G.states, 900, "italic 9.5px " + P.font, rgba(P.fg, 0.4), false);
 }
 
-/* arcs: dotted curves between places, bowed upward; drawn in from both ends toward the middle */
+/* arcs: dotted lines between places, drawn in from both ends toward the middle.
+   flat: a curve bowed upward. globe: the great circle, lifted off the surface by distance. */
 function buildArcs(connFC) {
   const pos = new Map(sites.features.map(f => [f.properties.name, f.geometry.coordinates]));
   return connFC.map(f => {
     const a = pos.get(f.properties.from), b = pos.get(f.properties.to);
-    return a && b ? { ...f.properties, a, b, screen: [] } : null;
+    if (!a || !b) return null;
+    const va = vec(a[1], a[0]), vb = vec(b[1], b[0]);
+    const ang = Math.acos(clamp(va[0] * vb[0] + va[1] * vb[1] + va[2] * vb[2], -1, 1));
+    const lift = 0.04 + 0.32 * ang / Math.PI, samples = [];
+    for (let i = 0; i <= 64; i++) {
+      const t = i / 64, s = slerp(va, vb, t, ang), h = 1 + lift * Math.sin(Math.PI * t);
+      samples.push([s[0] * h, s[1] * h, s[2] * h]);
+    }
+    return { ...f.properties, a, b, samples, screen: [] };
   }).filter(Boolean);
+}
+function arcPoints(arc) {
+  if (isGlobe()) {
+    const pt = {};
+    return arc.samples.map(v => { projV(v, pt); return { x: pt.sx, y: pt.sy, hidden: pt.z < 0 && pt.x * pt.x + pt.y * pt.y < 1, depth: pt.z < 0 ? 0.45 : 1 }; });
+  }
+  const x1 = X(arc.a[0]), y1 = Y(arc.a[1]), x2 = X(arc.b[0]), y2 = Y(arc.b[1]);
+  const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy);
+  if (len < 2) return [];
+  let px = -dy / len, py = dx / len;
+  if (py > 0) { px = -px; py = -py; }                       // bow upward
+  const bend = Math.min(0.22 * len, 140), qx = (x1 + x2) / 2 + px * bend, qy = (y1 + y2) / 2 + py * bend;
+  const pts = [];
+  for (let i = 0; i <= 48; i++) {
+    const t = i / 48, u = 1 - t;
+    pts.push({ x: u * u * x1 + 2 * u * t * qx + t * t * x2, y: u * u * y1 + 2 * u * t * qy + t * t * y2, hidden: false, depth: 1 });
+  }
+  return pts;
 }
 function drawArcs(P) {
   const prog = reducedMotion() ? 1 : 1 - Math.pow(1 - G.arcAnim, 3);
   const anySel = state.sel !== null;
   for (const arc of G.arcs) {
-    const x1 = X(arc.a[0]), y1 = Y(arc.a[1]), x2 = X(arc.b[0]), y2 = Y(arc.b[1]);
-    const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy);
+    const pts = arcPoints(arc);
     arc.screen = [];
-    if (len < 2) continue;
-    let px = -dy / len, py = dx / len;
-    if (py > 0) { px = -px; py = -py; }                       // bow upward
-    const bend = Math.min(0.22 * len, 140);
-    const qx = (x1 + x2) / 2 + px * bend, qy = (y1 + y2) / 2 + py * bend;
-    const N = 48, pts = [];
-    for (let i = 0; i <= N; i++) {
-      const t = i / N, u = 1 - t;
-      pts.push([u * u * x1 + 2 * u * t * qx + t * t * x2, u * u * y1 + 2 * u * t * qy + t * t * y2]);
-    }
+    if (pts.length < 2) continue;
     const cum = [0];
-    for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+    for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
     const L = cum[cum.length - 1], half = L / 2 * prog;
     const selected = state.sel && state.sel.type === "conn" && state.sel.key === arc.key;
     const touches = state.sel && state.sel.type === "site" && (arc.from === state.sel.key || arc.to === state.sel.key);
@@ -557,13 +710,15 @@ function drawArcs(P) {
     const hot = selected || G.hoverArc === arc.key;
     const r = (hot ? 1.5 : 1.05) + 0.35 * Math.sqrt(arc.n);
     ctx.fillStyle = yearColor(arc.year);
-    ctx.globalAlpha = (hot ? 1 : 0.85) * emph;
     let seg = 0;
     for (let s = 0; s <= L; s += 3.6) {
       if (s > half && s < L - half) continue;
       while (seg < cum.length - 2 && cum[seg + 1] < s) seg++;
+      const a = pts[seg], b = pts[seg + 1];
+      if (a.hidden || b.hidden) continue;
       const t = (s - cum[seg]) / Math.max(1e-6, cum[seg + 1] - cum[seg]);
-      const x = pts[seg][0] + (pts[seg + 1][0] - pts[seg][0]) * t, y = pts[seg][1] + (pts[seg + 1][1] - pts[seg][1]) * t;
+      const x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t;
+      ctx.globalAlpha = (hot ? 1 : 0.85) * emph * a.depth;
       ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
       arc.screen.push(x, y);
     }
@@ -583,10 +738,10 @@ function syncMarkers(siteFC) {
       btn.className = "marker"; btn.type = "button";
       btn.innerHTML = '<span class="halo"></span><span class="dot"></span>';
       const label = document.createElement("div"); label.className = "mlabel";
-      btn.onclick = ev => { ev.stopPropagation(); selectSite(name); };
+      btn.onclick = ev => { ev.stopPropagation(); if (performance.now() - (G.pinchedAt || 0) > 400) selectSite(name); };
       btn.onmouseenter = () => showChip(name);
       btn.onmouseleave = () => showChip(null);
-      btn.onfocus = () => showChip(name);
+      btn.onfocus = () => { showChip(name); if (isGlobe()) flyTo(m.lat, m.lon); };
       btn.onblur = () => showChip(null);
       layer.append(btn, label);
       m = { btn, label, name };
@@ -610,23 +765,23 @@ function placeMarkers() {
   const boxes = [];
   const list = [...G.markers.values()].sort((a, b) => b.n - a.n);
   for (const m of list) {
-    const x = X(m.lon), y = Y(m.lat), s = m.size + 12;
-    const inside = x > -s && x < G.w + s && y > -s && y < G.h + s;
+    const p = toScreen(m.lon, m.lat), x = p.x, y = p.y, s = m.size + 12;
+    const op = (x > -s && x < G.w + s && y > -s && y < G.h + s) ? p.op : 0;
     m.btn.style.transform = `translate3d(${(x - s / 2).toFixed(1)}px,${(y - s / 2).toFixed(1)}px,0)`;
-    m.btn.style.opacity = inside ? "1" : "0";
-    m.btn.style.pointerEvents = inside ? "auto" : "none";
-    m.sx = x; m.sy = y; m.visible = inside;
+    m.btn.style.opacity = op.toFixed(3);
+    m.btn.style.pointerEvents = op > 0.2 ? "auto" : "none";
+    m.sx = x; m.sy = y; m.visible = op > 0.5;
     // labels: biggest places first, skipped where they would overlap
     const lw = m.label.offsetWidth || 80, lh = 16;
     const lx = x + m.size / 2 + 6, ly = y - lh / 2;
     const box = [lx - 2, ly - 1, lx + lw + 2, ly + lh + 1];
     const selected = state.sel && state.sel.type === "site" && state.sel.key === m.name;
     const clash = boxes.some(b => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1]);
-    const showLabel = inside && (selected || !clash);
+    const showLabel = m.visible && (selected || !clash);
     if (showLabel) boxes.push(box);
     m.label.style.transform = `translate3d(${lx.toFixed(1)}px,${ly.toFixed(1)}px,0)`;
-    m.label.style.opacity = showLabel ? "1" : "0";
-    if (inside) boxes.push([x - m.size / 2 - 3, y - m.size / 2 - 3, x + m.size / 2 + 3, y + m.size / 2 + 3]);
+    m.label.style.opacity = showLabel ? op.toFixed(3) : "0";
+    if (m.visible) boxes.push([x - m.size / 2 - 3, y - m.size / 2 - 3, x + m.size / 2 + 3, y + m.size / 2 + 3]);
   }
   return boxes;
 }
@@ -651,13 +806,18 @@ function showChip(text, x, y) {
   chip.style.transform = `translate3d(${cx}px,${cy}px,0)`;
   chip.style.opacity = "1";
 }
-/* pan (and optionally zoom) so a place is in view; nothing moves when it is already comfortably visible */
+/* bring a place into view: the globe turns to face it; the flat map pans only if it is near the edge */
 function flyTo(lat, lon, zoom) {
-  const z1 = zoom ?? G.zoom;
-  const x = X(lon), y = Y(lat), pad = 0.2;
+  G.vx = G.vy = 0;
+  if (isGlobe()) {
+    const dlon = ((lon - G.glon + 540) % 360) - 180, lat1 = clamp(lat * 0.85, -55, 55), z1 = zoom ?? G.gzoom;
+    if (reducedMotion()) { G.glon += dlon; G.glat = lat1; G.gzoom = z1; G.dirty = true; kick(); return; }
+    G.fly = { globe: true, t0: performance.now(), ms: 850, lon0: G.glon, dlon, lat0: G.glat, lat1, z0: G.gzoom, z1 };
+    kick(); return;
+  }
+  const z1 = zoom ?? G.zoom, x = X(lon), y = Y(lat), pad = 0.2;
   if (zoom === undefined && x > G.w * pad && x < G.w * (1 - pad) && y > G.h * pad && y < G.h * (1 - pad)) return;
   if (reducedMotion()) { G.lon = lon; G.lat = lat; G.zoom = z1; clampView(); scheduleDots(); G.dirty = true; kick(); return; }
-  G.vx = G.vy = 0;
   G.fly = { t0: performance.now(), ms: 750, lon0: G.lon, lon1: lon, lat0: G.lat, lat1: lat, z0: G.zoom, z1 };
   kick();
 }
@@ -675,8 +835,8 @@ function ripple(name) {
   m.btn.classList.remove("pop"); void m.btn.offsetWidth; m.btn.classList.add("pop");
   kick();
 }
-function hitArc(x, y) {
-  let best = null, bd = 64;
+function hitArc(x, y, radius = 8) {
+  let best = null, bd = radius * radius;
   for (const a of G.arcs) for (let i = 0; i < a.screen.length; i += 2) {
     const d = (a.screen[i] - x) ** 2 + (a.screen[i + 1] - y) ** 2;
     if (d < bd) { bd = d; best = a; }
@@ -684,27 +844,66 @@ function hitArc(x, y) {
   return best;
 }
 function zoomAt(factor, x, y) {
-  const lonAt = G.lon + (x - G.w / 2) / G.k, latAt = G.lat - (y - G.h / 2) / G.k;
   G.fly = null;
+  if (isGlobe()) { G.gzoom = clamp(G.gzoom * factor, 0.7, 4); G.dirty = true; kick(); return; }
+  const lonAt = G.lon + (x - G.w / 2) / G.k, latAt = G.lat - (y - G.h / 2) / G.k;
   G.zoom = clamp(G.zoom * factor, 1, 12);
   G.k = baseK() * G.zoom;
   G.lon = lonAt - (x - G.w / 2) / G.k; G.lat = latAt + (y - G.h / 2) / G.k;
   clampView(); scheduleDots(); G.dirty = true; kick();
 }
 function zoomBy(d) { zoomAt(1 + d, G.w / 2, G.h / 2); }
-function goHome() { flyTo(G.home.lat, G.home.lon, G.home.zoom); }
+function goHome() { isGlobe() ? flyTo(G.ghome.lat / 0.85, G.ghome.lon, 1) : flyTo(G.home.lat, G.home.lon, G.home.zoom); }
+
+/* switch between the flat map and the globe, keeping the same part of the world in front */
+function setView(mode) {
+  if (mode === G.mode) return;
+  G.fly = null; G.vx = G.vy = 0;
+  if (mode === "globe") { G.glon = G.lon; G.glat = clamp(G.lat, -55, 55); G.gzoom = clamp(G.zoom / 1.35, 0.8, 4); }
+  else { G.lon = G.glon - Math.round((G.glon - 0) / 360) * 360; G.lat = G.glat; G.zoom = clamp(G.gzoom * 1.35, 1, 12); clampView(); }
+  G.mode = mode;
+  document.getElementById("v-flat").setAttribute("aria-pressed", mode === "flat");
+  document.getElementById("v-globe").setAttribute("aria-pressed", mode === "globe");
+  document.getElementById("hint").textContent = mode === "globe" ? "Drag to turn · scroll to zoom" : "Drag to move · scroll to zoom";
+  scheduleDots(true); G.dirty = true; kick();
+}
 function setupGlobe() {
   const stage = document.getElementById("stage");
-  let last = null, moved = 0;
+  let last = null, moved = 0, pinch = null, lastTap = null;
+  const touches = new Map();   // active pointers, for pinch zoom
+  const local = ev => { const r = stage.getBoundingClientRect(); return { x: ev.clientX - r.left, y: ev.clientY - r.top }; };
+  const pinchState = () => {
+    const [a, b] = [...touches.values()];
+    return { d: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  };
   stage.addEventListener("pointerdown", ev => {
-    if (ev.target.closest(".marker")) return;
+    const onMarker = !!ev.target.closest(".marker");
+    if (onMarker && ev.pointerType !== "touch") return;   // a click on a place
+    touches.set(ev.pointerId, local(ev));
+    if (touches.size === 2) {              // second finger: switch from panning to pinching
+      for (const id of touches.keys()) { try { stage.setPointerCapture(id); } catch {} }
+      G.fly = null; G.vx = G.vy = 0;
+      pinch = pinchState(); moved = 99; G.dragging = false; G.pinchedAt = performance.now(); return;
+    }
+    if (touches.size > 2 || onMarker) return;   // a single finger on a place is a tap on it
+    stage.setPointerCapture(ev.pointerId);
+    G.fly = null; G.vx = G.vy = 0;
     last = { x: ev.clientX, y: ev.clientY, t: performance.now() }; moved = 0;
-    G.dragging = true; G.fly = null; G.vx = G.vy = 0;
-    stage.setPointerCapture(ev.pointerId); stage.classList.add("dragging");
+    G.dragging = true; stage.classList.add("dragging");
   });
   stage.addEventListener("pointermove", ev => {
     const r = stage.getBoundingClientRect(), x = ev.clientX - r.left, y = ev.clientY - r.top;
+    if (touches.has(ev.pointerId)) touches.set(ev.pointerId, { x, y });
+    if (pinch && touches.size >= 2) {
+      G.pinchedAt = performance.now();
+      const now = pinchState();
+      if (pinch.d > 0) zoomAt(now.d / pinch.d, now.x, now.y);
+      pan(now.x - pinch.x, now.y - pinch.y);
+      pinch = now; G.dirty = true; kick();
+      return;
+    }
     if (!G.dragging) {
+      if (ev.pointerType === "touch") return;
       const a = hitArc(x, y), key = a ? a.key : null;
       if (key !== G.hoverArc) { G.hoverArc = key; G.dirty = true; kick(); }
       stage.style.cursor = key ? "pointer" : "";
@@ -713,20 +912,36 @@ function setupGlobe() {
     }
     const now = performance.now(), dx = ev.clientX - last.x, dy = ev.clientY - last.y;
     moved += Math.abs(dx) + Math.abs(dy);
-    G.lon -= dx / G.k; G.lat += dy / G.k; clampView();
+    pan(dx, dy);
     const dt = Math.max(1, now - last.t) / 1000;
     G.vx = clamp(dx / dt, -1500, 1500); G.vy = clamp(dy / dt, -1500, 1500);
     last = { x: ev.clientX, y: ev.clientY, t: now };
     G.dirty = true; kick();
   });
   const end = ev => {
+    touches.delete(ev.pointerId);
+    if (pinch) {
+      if (touches.size < 2) {              // pinch over; a remaining finger carries on panning from here
+        pinch = null; G.vx = G.vy = 0;
+        const rest = [...touches.values()][0];
+        if (rest) { const r = stage.getBoundingClientRect(); last = { x: rest.x + r.left, y: rest.y + r.top, t: performance.now() }; G.dragging = true; }
+        scheduleDots(); kick();
+      }
+      return;
+    }
     if (!G.dragging) return;
     G.dragging = false; stage.classList.remove("dragging");
     if (performance.now() - last.t > 80 || reducedMotion()) G.vx = G.vy = 0;
-    if (moved < 5) {   // a tap: pick a connection, or clear the selection
+    if (moved < 5) {   // a tap: double-tap zooms in; a single tap picks a connection or clears the selection
       G.vx = G.vy = 0;
-      const r = stage.getBoundingClientRect(), a = hitArc(ev.clientX - r.left, ev.clientY - r.top);
-      state.sel = a ? { type: "conn", key: a.key } : null; state.focusDoc = null; render();
+      const p = local(ev), now = performance.now();
+      if (lastTap && now - lastTap.t < 320 && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 30) {
+        lastTap = null; zoomAt(1.8, p.x, p.y);
+      } else {
+        lastTap = { ...p, t: now };
+        const a = hitArc(p.x, p.y, ev.pointerType === "touch" ? 16 : 8);
+        state.sel = a ? { type: "conn", key: a.key } : null; state.focusDoc = null; render();
+      }
     }
     scheduleDots(); kick();
   };
@@ -739,17 +954,18 @@ function setupGlobe() {
     zoomAt(Math.exp(-ev.deltaY * (ev.ctrlKey ? 0.01 : 0.0025)), ev.clientX - r.left, ev.clientY - r.top);
   }, { passive: false });
   stage.addEventListener("keydown", ev => {
-    const step = (ev.shiftKey ? 160 : 60) / G.k;
-    const act = { ArrowLeft: () => G.lon -= step, ArrowRight: () => G.lon += step,
-      ArrowUp: () => G.lat += step, ArrowDown: () => G.lat -= step,
+    const step = ev.shiftKey ? 160 : 60;
+    const act = { ArrowLeft: () => pan(step, 0), ArrowRight: () => pan(-step, 0), ArrowUp: () => pan(0, step), ArrowDown: () => pan(0, -step),
       "+": () => zoomBy(0.3), "=": () => zoomBy(0.3), "-": () => zoomBy(-0.25), Home: () => goHome(),
       Escape: () => { state.sel = null; state.focusDoc = null; render(); } }[ev.key];
     if (!act) return;
-    ev.preventDefault(); act(); clampView(); scheduleDots(); G.dirty = true; kick();
+    ev.preventDefault(); act(); scheduleDots(); G.dirty = true; kick();
   });
   document.getElementById("z-in").onclick = () => zoomBy(0.4);
   document.getElementById("z-out").onclick = () => zoomBy(-0.3);
   document.getElementById("z-home").onclick = goHome;
+  document.getElementById("v-flat").onclick = () => setView("flat");
+  document.getElementById("v-globe").onclick = () => setView("globe");
   new ResizeObserver(resize).observe(canvas);
 }
 
@@ -808,6 +1024,7 @@ function renderLegend() {
   const ramp = `<div class="row"><span class="ramp" style="background:linear-gradient(90deg,${YEAR_RAMP.join(",")})"></span></div>
     <div class="ramp-labels"><span>${a} · earlier</span><span>later · ${b}</span></div>`;
   const lines = `<strong>Lines: when two places were first linked</strong>${ramp}`;
+  const toggle = `<button class="legend-toggle" aria-expanded="${!!G.legendOpen}">Legend <span aria-hidden="true">${G.legendOpen ? "▴" : "▾"}</span></button>`;
   if (state.mode === "all") {
     el.innerHTML = lines + '<strong style="margin-top:8px">When places first appear</strong>' +
       ERAS.map(e => `<div class="row"><span class="sw" style="background:${e.light}"></span><span>${esc(e.label)}</span></div>`).join("");
@@ -815,6 +1032,9 @@ function renderLegend() {
     el.innerHTML = lines + '<div class="row" style="margin-top:8px"><span class="sw" style="background:var(--lumesec)"></span><span>Place · size = records in the selected years</span></div>' +
       '<div class="note">Lines join places named in the same record. Small sites are shown to within about 5 km.</div>';
   }
+  el.innerHTML = toggle + `<div class="legend-body">${el.innerHTML}</div>`;
+  el.classList.toggle("open", !!G.legendOpen);
+  el.querySelector(".legend-toggle").onclick = () => { G.legendOpen = !G.legendOpen; renderLegend(); };
 }
 
 /* ---------- panel ---------- */
@@ -865,6 +1085,7 @@ function lanes() {
 function renderTimeline() {
   const svg = document.getElementById("tl");
   const W = svg.clientWidth || 800, L = lanes(), H = TL.top + L.length * TL.lane + 14;
+  TL.left = W < 600 ? 84 : 112;
   svg.setAttribute("height", H); svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
   const [y0, y1] = state.full, x = y => TL.left + (y - y0) / (y1 - y0) * (W - TL.left - TL.right);
   const xInv = px => y0 + (px - TL.left) / (W - TL.left - TL.right) * (y1 - y0);
@@ -880,7 +1101,8 @@ function renderTimeline() {
   } else {
     s += `<rect class="brush" x="${x(state.win[0])}" y="${TL.top - 6}" width="${Math.max(2, x(state.win[1] + 1) - x(state.win[0]))}" height="${bandH}" rx="4"/>`;
   }
-  for (let y = Math.ceil(y0 / 10) * 10; y <= y1; y += 10) {
+  const every = W < 600 ? 20 : 10;
+  for (let y = Math.ceil(y0 / every) * every; y <= y1; y += every) {
     s += `<line class="grid" x1="${x(y)}" x2="${x(y)}" y1="${TL.top - 6}" y2="${TL.top + L.length * TL.lane - 2}"/>` +
          `<text class="axis" x="${x(y)}" y="${H - 2}" text-anchor="middle">${y}</text>`;
   }
