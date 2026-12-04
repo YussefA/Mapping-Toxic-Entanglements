@@ -59,7 +59,9 @@
   .marker { position: absolute; left: 0; top: 0; border: 0; padding: 0; background: transparent; cursor: pointer; pointer-events: auto; display: grid; place-items: center; border-radius: 999px; }
   .marker .dot { border-radius: 999px; background: var(--lumesec); box-shadow: 0 0 0 2px var(--card); transition: transform .2s; }
   .marker .halo { position: absolute; inset: -5px; border-radius: 999px; border: 1.5px solid var(--lumesec); opacity: 0; transform: scale(.7); transition: opacity .2s, transform .2s; }
-  .marker:hover .halo, .marker[aria-pressed="true"] .halo { opacity: 1; transform: scale(1); }
+  .marker:hover .halo, .marker[aria-pressed="true"] .halo, .marker.lit .halo { opacity: 1; transform: scale(1); }
+  .marker.lit .dot { box-shadow: 0 0 0 2px var(--card), 0 0 0 5px var(--lumesec-tint); }
+  .mlabel.lit { font-weight: 600; }
   .marker.pop .dot { animation: pop .52s cubic-bezier(.2,.8,.2,1); }
   @keyframes pop { 28% { transform: scale(2); } }
   .mlabel { position: absolute; left: 0; top: 0; font-size: 11.5px; font-weight: 500; white-space: nowrap; pointer-events: none; color: var(--foreground);
@@ -76,9 +78,11 @@
   .controls button { width: 30px; height: 30px; border: 0; background: transparent; border-radius: 7px; display: grid; place-items: center; cursor: pointer; color: var(--foreground); }
   .controls button:hover { background: var(--muted); }
   .controls svg { width: 16px; height: 16px; }
-  .stats { left: 14px; top: 14px; padding: 8px 12px; display: flex; gap: 14px; font-size: 12px; color: var(--muted-foreground); }
+  .stats { left: 14px; top: 58px; padding: 4px; font-size: 12px; color: var(--muted-foreground); }
+  .stats .stats-body { display: flex; gap: 14px; padding: 2px 8px 6px; }
   .stats b { display: block; font: 600 16px var(--mono); color: var(--foreground); }
-  .legend { left: 14px; bottom: 14px; padding: 10px 12px; font-size: 12px; max-width: 270px; }
+  .legend { left: 14px; bottom: 14px; padding: 4px; font-size: 12px; max-width: 270px; }
+  .legend .legend-body { padding: 2px 8px 6px; }
   .legend strong { font-weight: 600; display: block; margin-bottom: 4px; }
   .legend .row { display: flex; align-items: center; gap: 8px; margin: 4px 0; color: var(--muted-foreground); }
   .legend .row span:last-child { color: var(--foreground); }
@@ -87,7 +91,7 @@
   .legend .ramp { display: block; flex: 1; width: 100%; height: 6px; border-radius: 3px; }
   .legend .ramp-labels { display: flex; justify-content: space-between; font: 10.5px var(--mono); color: var(--muted-foreground); }
   .legend .note { color: var(--muted-foreground); margin-top: 6px; font-size: 11.5px; }
-  .viewtoggle { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); z-index: 2; border: 1px solid var(--border); }
+  .viewtoggle { position: absolute; top: 14px; left: 14px; z-index: 2; border: 1px solid var(--border); }
   .hint { position: absolute; right: 14px; bottom: 14px; font-size: 11.5px; color: var(--muted-foreground); z-index: 2; pointer-events: none; }
 
   /* panel */
@@ -102,7 +106,9 @@
   .btn.ghost { border-color: transparent; background: transparent; color: var(--muted-foreground); }
   .panel-head .btn { margin-left: auto; }
   .cards { padding: 12px; display: grid; gap: 10px; }
-  .card { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; background: var(--card); transition: border-color .2s, box-shadow .2s; }
+  .card { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; background: var(--card); transition: border-color .2s, box-shadow .2s; cursor: pointer; }
+  .card:hover { border-color: color-mix(in srgb, var(--lumesec) 45%, var(--border)); }
+  .card .show-hint { font-size: 11.5px; color: var(--lumesec); margin-left: auto; }
   .card.focus { border-color: var(--lumesec); box-shadow: 0 0 0 3px var(--lumesec-tint); }
   .card .meta { font-size: 11.5px; color: var(--muted-foreground); margin-bottom: 4px; font-family: var(--mono); }
   .card .orig { font-size: 12px; color: var(--muted-foreground); font-style: italic; margin: -4px 0 8px; line-height: 1.4; }
@@ -140,7 +146,25 @@
   #tl .mark { cursor: pointer; }
   #tl .mark .ring { stroke: var(--card); stroke-width: 1.5; }
   #tl .mark.focus .ring { stroke: var(--foreground); stroke-width: 2; }
-  .legend-toggle { display: none; }
+  /* collapsible pieces: a small header button with a chevron; the body hides when collapsed */
+  .fold { display: inline-flex; gap: 5px; align-items: center; border: 0; background: transparent; font-size: 12px; font-weight: 500;
+    padding: 4px 8px; cursor: pointer; color: var(--foreground); border-radius: 6px; white-space: nowrap; }
+  .fold:hover { background: var(--muted); }
+  .fold .chev { display: inline-block; font-size: 10px; color: var(--muted-foreground); transition: transform .15s; }
+  .fold[aria-expanded="false"] .chev { transform: rotate(-90deg); }
+  .closed > .legend-body, .closed > .stats-body { display: none; }
+  .panel-head .fold { margin: -2px -6px 0 auto; padding: 4px 6px; flex: none; }
+  .panel-head .btn + .fold { margin-left: 4px; }
+  main.panel-closed aside .cards, main.panel-closed aside .empty { display: none; }
+  #timeline.closed #tl, #timeline.closed .help, #timeline.closed #btn-play, #timeline.closed #btn-reset { display: none; }
+  @media (min-width: 901px) {   /* wide screens: a closed records panel shrinks to a slim strip */
+    main { transition: grid-template-columns .2s; }
+    main.panel-closed { grid-template-columns: 1fr 44px; }
+    main.panel-closed .panel-head { flex-direction: column; align-items: center; padding: 12px 0; border-bottom: 0; }
+    main.panel-closed .panel-head > div, main.panel-closed #clear-sel { display: none; }
+    main.panel-closed .panel-head .fold { margin: 0; writing-mode: vertical-rl; padding: 8px 4px; }
+    main.panel-closed .panel-head .fold .chev { transform: rotate(90deg); }
+  }
   #tl { touch-action: pan-y; }
   @media (max-width: 900px) {
     main { grid-template-columns: 1fr; grid-template-rows: 58vh auto; }
@@ -155,13 +179,10 @@
     .seg button { font-size: 12px; padding: 4px 9px; white-space: nowrap; }
     .header-actions { flex: none; }
     .stats { display: none; }
-    .viewtoggle { left: 10px; top: 10px; transform: none; }
+    .viewtoggle { left: 10px; top: 10px; }
     .controls { right: 10px; top: 10px; }
     .controls #z-in, .controls #z-out { display: none; }   /* pinch to zoom instead */
-    .legend { left: 10px; bottom: 10px; padding: 4px; max-width: calc(100% - 20px); }
-    .legend-toggle { display: inline-flex; gap: 4px; align-items: center; border: 0; background: transparent; font-size: 12px; font-weight: 500; padding: 4px 8px; cursor: pointer; color: var(--foreground); }
-    .legend .legend-body { display: none; padding: 2px 8px 6px; }
-    .legend.open .legend-body { display: block; }
+    .legend { left: 10px; bottom: 10px; max-width: calc(100% - 20px); }
     .legend .note { display: none; }
     .mlabel { font-size: 11px; }
     #timeline { padding: 6px 10px 8px; }
@@ -199,21 +220,22 @@
       <button id="z-home" aria-label="Reset view"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
     </div>
     <div class="floating legend" id="legend"></div>
-    <div class="hint" id="hint">Drag to move · scroll to zoom</div>
+    <div class="hint" id="hint">Drag to turn · scroll to zoom</div>
     <div class="viewtoggle seg" role="group" aria-label="Map view">
-      <button id="v-flat" aria-pressed="true">Flat map</button>
-      <button id="v-globe" aria-pressed="false">Globe</button>
+      <button id="v-globe" aria-pressed="true">Globe</button>
+      <button id="v-flat" aria-pressed="false">Flat map</button>
     </div>
   </section>
   <aside id="panel" aria-live="polite"></aside>
 </main>
 <section id="timeline">
   <div class="tl-bar">
+    <button class="fold" id="tl-fold" aria-expanded="true" aria-controls="tl">Timeline <span class="chev" aria-hidden="true">▾</span></button>
     <button class="btn" id="btn-play"></button>
     <button class="btn" id="btn-reset">All years</button>
     <span class="help">Drag across the timeline to choose years.</span>
     <span>Showing <span class="range" id="range-label"></span></span>
-    <span class="build" title="Version of this page">v3 Dec</span>
+    <span class="build" title="Version of this page">v4 Dec</span>
   </div>
   <svg id="tl" role="img" aria-label="Timeline of records"></svg>
 </section>
@@ -393,8 +415,17 @@ function slerp(a, b, t, ang) {
   const s = Math.sin(ang), wa = Math.sin((1 - t) * ang) / s, wb = Math.sin(t * ang) / s;
   return [a[0] * wa + b[0] * wb, a[1] * wa + b[1] * wb, a[2] * wa + b[2] * wb];
 }
+/* which pieces are open; remembered per browser. Phones start with the legend closed. */
+const UI = (() => {
+  const phone = matchMedia("(max-width: 900px), (pointer: coarse)").matches;
+  const d = { legend: !phone, stats: true, panel: true, timeline: true };
+  try { return Object.assign(d, JSON.parse(localStorage.getItem("mte-ui") || "{}")); } catch { return d; }
+})();
+function setUI(key, open) { UI[key] = open; try { localStorage.setItem("mte-ui", JSON.stringify(UI)); } catch {} }
+const fold = (label, open, extra = "") =>
+  `<button class="fold" aria-expanded="${open}" ${extra}>${label} <span class="chev" aria-hidden="true">▾</span></button>`;
 const G = {
-  mode: "flat",
+  mode: "globe",
   // flat view
   lon: -25, lat: 25, zoom: 1.35, home: { lon: -25, lat: 25, zoom: 1.35 }, k: 1,
   // globe view
@@ -697,9 +728,16 @@ function arcPoints(arc) {
   }
   return pts;
 }
+/* the places named by the record picked in the list (or on the timeline), or null */
+function focusSites() {
+  if (!state.focusDoc) return null;
+  const d = docs.find(d => d.id === state.focusDoc);
+  return d ? new Set(d.sites) : null;
+}
 function drawArcs(P) {
   const prog = reducedMotion() ? 1 : 1 - Math.pow(1 - G.arcAnim, 3);
-  const anySel = state.sel !== null;
+  const focus = focusSites();
+  const anySel = state.sel !== null || !!focus;
   for (const arc of G.arcs) {
     const pts = arcPoints(arc);
     arc.screen = [];
@@ -707,8 +745,9 @@ function drawArcs(P) {
     const cum = [0];
     for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
     const L = cum[cum.length - 1], half = L / 2 * prog;
-    const selected = state.sel && state.sel.type === "conn" && state.sel.key === arc.key;
-    const touches = state.sel && state.sel.type === "site" && (arc.from === state.sel.key || arc.to === state.sel.key);
+    const selected = focus ? focus.has(arc.from) && focus.has(arc.to)
+      : state.sel && state.sel.type === "conn" && state.sel.key === arc.key;
+    const touches = !focus && state.sel && state.sel.type === "site" && (arc.from === state.sel.key || arc.to === state.sel.key);
     const emph = !anySel || selected || touches ? 1 : 0.18;
     const hot = selected || G.hoverArc === arc.key;
     const r = (hot ? 1.5 : 1.05) + 0.35 * Math.sqrt(arc.n);
@@ -765,20 +804,22 @@ function syncMarkers(siteFC) {
   for (const [name, m] of G.markers) if (!keep.has(name)) { m.btn.remove(); m.label.remove(); G.markers.delete(name); }
 }
 function placeMarkers() {
-  const boxes = [];
-  const list = [...G.markers.values()].sort((a, b) => b.n - a.n);
+  const boxes = [], focus = focusSites();
+  const list = [...G.markers.values()].sort((a, b) => (focus ? focus.has(b.name) - focus.has(a.name) : 0) || b.n - a.n);
   for (const m of list) {
     const p = toScreen(m.lon, m.lat), x = p.x, y = p.y, s = m.size + 12;
-    const op = (x > -s && x < G.w + s && y > -s && y < G.h + s) ? p.op : 0;
+    const lit = !!focus && focus.has(m.name);
+    const op = ((x > -s && x < G.w + s && y > -s && y < G.h + s) ? p.op : 0) * (focus && !lit ? 0.3 : 1);
+    m.btn.classList.toggle("lit", lit); m.label.classList.toggle("lit", lit);
     m.btn.style.transform = `translate3d(${(x - s / 2).toFixed(1)}px,${(y - s / 2).toFixed(1)}px,0)`;
     m.btn.style.opacity = op.toFixed(3);
     m.btn.style.pointerEvents = op > 0.2 ? "auto" : "none";
-    m.sx = x; m.sy = y; m.visible = op > 0.5;
+    m.sx = x; m.sy = y; m.visible = op > 0.25;
     // labels: biggest places first, skipped where they would overlap
     const lw = m.label.offsetWidth || 80, lh = 16;
     const lx = x + m.size / 2 + 6, ly = y - lh / 2;
     const box = [lx - 2, ly - 1, lx + lw + 2, ly + lh + 1];
-    const selected = state.sel && state.sel.type === "site" && state.sel.key === m.name;
+    const selected = lit || state.sel && state.sel.type === "site" && state.sel.key === m.name;
     const clash = boxes.some(b => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1]);
     const showLabel = m.visible && (selected || !clash);
     if (showLabel) boxes.push(box);
@@ -824,10 +865,41 @@ function flyTo(lat, lon, zoom) {
   G.fly = { t0: performance.now(), ms: 750, lon0: G.lon, lon1: lon, lat0: G.lat, lat1: lat, z0: G.zoom, z1 };
   kick();
 }
+/* turn or move the map so all of a record's places are in view */
+function showRecord(d) {
+  const ms = d.sites.map(n => G.markers.get(n)).filter(Boolean);
+  if (!ms.length) return;
+  ms.forEach(m => ripple(m.name));
+  // average direction on the sphere, so places either side of the date line average correctly
+  let vx = 0, vy = 0, vz = 0;
+  for (const m of ms) { const a = m.lat * DEG, b = m.lon * DEG; vx += Math.cos(a) * Math.cos(b); vy += Math.cos(a) * Math.sin(b); vz += Math.sin(a); }
+  const lon = Math.atan2(vy, vx) / DEG, lat = Math.atan2(vz, Math.hypot(vx, vy)) / DEG;
+  const lons = ms.map(m => ((m.lon - lon + 540) % 360) - 180), lats = ms.map(m => m.lat);
+  const spanLon = Math.max(...lons) - Math.min(...lons), spanLat = Math.max(...lats) - Math.min(...lats);
+  if (isGlobe()) {
+    const spread = Math.max(spanLon, spanLat * 1.5);
+    flyTo(lat / 0.85, lon, spread > 100 ? 0.9 : spread > 40 ? 1 : Math.max(G.gzoom, ms.length > 1 ? 1.4 : 1.2));
+  } else {
+    const fit = Math.min(G.w * 0.6 / Math.max(spanLon, 8), G.h * 0.55 / Math.max(spanLat, 6)) / baseK();
+    flyTo(lat, lon, clamp(ms.length > 1 ? fit : Math.max(G.zoom, 2.5), 1, 6));
+  }
+}
+function focusRecord(id) {
+  const same = state.focusDoc === id;
+  state.focusDoc = same ? null : id;
+  render();
+  if (same) return;
+  const d = docs.find(d => d.id === id);
+  if (d) showRecord(d);
+  // when the list sits under the map (phones), bring the map back into view
+  const wrap = document.getElementById("stage-wrap"), r = wrap.getBoundingClientRect();
+  if (r.bottom < 120 || r.top < -r.height / 2) wrap.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" });
+}
 function selectSite(name) {
   const same = state.sel && state.sel.type === "site" && state.sel.key === name;
   state.sel = same ? null : { type: "site", key: name };
   state.focusDoc = null;
+  if (!same && !UI.panel) setUI("panel", true);   // picking a place opens its records
   if (!same) { const m = G.markers.get(name); if (m) flyTo(m.lat, m.lon); ripple(name); }
   render();
 }
@@ -958,7 +1030,9 @@ function setupGlobe() {
       } else {
         lastTap = { ...p, t: now };
         const a = hitArc(p.x, p.y, ev.pointerType === "touch" ? 16 : 8);
-        state.sel = a ? { type: "conn", key: a.key } : null; state.focusDoc = null; render();
+        state.sel = a ? { type: "conn", key: a.key } : null; state.focusDoc = null;
+        if (a && !UI.panel) setUI("panel", true);
+        render();
       }
     }
     scheduleDots(); kick();
@@ -1032,8 +1106,11 @@ function renderMap() {
   const active = new Set(siteFC.map(f => f.properties.name));
   if (state.playing) for (const n of active) if (!G.lastActiveSites.has(n)) ripple(n);
   G.lastActiveSites = active;
-  document.getElementById("stats").innerHTML =
-    `<div><b>${siteFC.length}</b>places</div><div><b>${connFC.length}</b>links</div><div><b>${docs.filter(inWin).length}</b>records</div>`;
+  const st = document.getElementById("stats");
+  st.innerHTML = fold("Summary", UI.stats) +
+    `<div class="stats-body"><div><b>${siteFC.length}</b>places</div><div><b>${connFC.length}</b>links</div><div><b>${docs.filter(inWin).length}</b>records</div></div>`;
+  st.classList.toggle("closed", !UI.stats);
+  st.querySelector(".fold").onclick = () => { setUI("stats", !UI.stats); renderMap(); };
   G.dirty = true; kick();
 }
 function renderLegend() {
@@ -1042,7 +1119,7 @@ function renderLegend() {
   const ramp = `<div class="row"><span class="ramp" style="background:linear-gradient(90deg,${YEAR_RAMP.join(",")})"></span></div>
     <div class="ramp-labels"><span>${a} · earlier</span><span>later · ${b}</span></div>`;
   const lines = `<strong>Lines: when two places were first linked</strong>${ramp}`;
-  const toggle = `<button class="legend-toggle" aria-expanded="${!!G.legendOpen}">Legend <span aria-hidden="true">${G.legendOpen ? "▴" : "▾"}</span></button>`;
+  const toggle = fold("Legend", UI.legend);
   if (state.mode === "all") {
     el.innerHTML = lines + '<strong style="margin-top:8px">When places first appear</strong>' +
       ERAS.map(e => `<div class="row"><span class="sw" style="background:${e.light}"></span><span>${esc(e.label)}</span></div>`).join("");
@@ -1051,8 +1128,8 @@ function renderLegend() {
       '<div class="note">Lines join places named in the same record. Small sites are shown to within about 5 km.</div>';
   }
   el.innerHTML = toggle + `<div class="legend-body">${el.innerHTML}</div>`;
-  el.classList.toggle("open", !!G.legendOpen);
-  el.querySelector(".legend-toggle").onclick = () => { G.legendOpen = !G.legendOpen; renderLegend(); };
+  el.classList.toggle("closed", !UI.legend);
+  el.querySelector(".fold").onclick = () => { setUI("legend", !UI.legend); renderLegend(); };
 }
 
 /* ---------- panel ---------- */
@@ -1065,7 +1142,8 @@ function card(d) {
   if (d.link) acts.push(`<a class="btn" href="${esc(d.link)}" target="_blank" rel="noopener">Open source ${ICON.ext}</a>`);
   if (d.pdf) acts.push(`<a class="btn" href="${esc(d.pdf)}" target="_blank" rel="noopener">${ICON.file} PDF</a>`);
   if (d.pdf_pending) acts.push('<span class="pending">PDF available once rights are cleared</span>');
-  return `<article class="card${state.focusDoc === d.id ? " focus" : ""}" data-id="${esc(d.id)}">
+  acts.push(`<span class="show-hint">${state.focusDoc === d.id ? "Shown on map · tap to clear" : "Show on map"}</span>`);
+  return `<article class="card${state.focusDoc === d.id ? " focus" : ""}" data-id="${esc(d.id)}" tabindex="0" aria-pressed="${state.focusDoc === d.id}">
     <div class="meta">${esc(when(d))} · ${esc(d.id)}</div>
     <h3>${esc(titleParts(d).main)}</h3>${titleParts(d).orig ? `<div class="orig" lang="${esc(d.language || "")}">${esc(titleParts(d).orig)}</div>` : ""}
     <div class="chips">${chips.join("")}<span class="chip">${esc(d.register)}</span></div>
@@ -1086,8 +1164,22 @@ function renderPanel() {
   const span = state.mode === "all" ? "all years" : `${state.win[0]}–${state.win[1]}`;
   panel.innerHTML = `<div class="panel-head"><div><h2>${esc(title)}</h2>
       <div class="count">${list.length} record${list.length === 1 ? "" : "s"} · ${span}</div></div>
-      ${clear ? '<button class="btn" id="clear-sel">Show all</button>' : ""}</div>` +
+      ${clear ? '<button class="btn" id="clear-sel">Show all</button>' : ""}
+      ${fold(UI.panel ? "Hide" : "Records", UI.panel, 'id="panel-fold" aria-label="Show or hide the records"')}</div>` +
     (list.length ? `<div class="cards">${list.map(card).join("")}</div>` : '<div class="empty">No records in these years. Widen the timeline selection.</div>');
+  document.querySelector("main").classList.toggle("panel-closed", !UI.panel);
+  document.getElementById("panel-fold").onclick = () => { setUI("panel", !UI.panel); renderPanel(); };
+  if (!panel.dataset.wired) {
+    panel.dataset.wired = "1";
+    const pick = ev => {
+      const el = ev.target.closest(".card");
+      if (!el || ev.target.closest("a, button")) return;   // links and buttons keep their own job
+      if (getSelection().toString()) return;               // selecting text is not a click
+      focusRecord(el.dataset.id);
+    };
+    panel.addEventListener("click", pick);
+    panel.addEventListener("keydown", ev => { if ((ev.key === "Enter" || ev.key === " ") && ev.target.classList.contains("card")) { ev.preventDefault(); focusRecord(ev.target.dataset.id); } });
+  }
   const c = document.getElementById("clear-sel");
   if (c) c.onclick = () => { state.sel = null; state.focusDoc = null; render(); };
   const f = panel.querySelector(".card.focus");
@@ -1152,6 +1244,7 @@ function renderTimeline() {
   svg.innerHTML = s;
   svg.querySelectorAll(".mark").forEach(g => g.addEventListener("click", ev => {
     ev.stopPropagation(); state.focusDoc = g.dataset.id; state.sel = null; render();
+    { const d = docs.find(d => d.id === g.dataset.id); if (d) showRecord(d); }
     const d = docs.find(x => x.id === g.dataset.id), m = d && G.markers.get(d.sites[0]);
     if (m) { flyTo(m.lat, m.lon); ripple(m.name); }
   }));
@@ -1221,6 +1314,12 @@ async function main() {
   document.getElementById("btn-reset").onclick = () => { stopPlay(); state.win = [...state.full]; setMode("moment"); };
   document.getElementById("btn-play").onclick = play;
   window.addEventListener("resize", renderTimeline);
+  const tlFold = document.getElementById("tl-fold"), applyTl = () => {
+    document.getElementById("timeline").classList.toggle("closed", !UI.timeline);
+    tlFold.setAttribute("aria-expanded", UI.timeline);
+  };
+  tlFold.onclick = () => { setUI("timeline", !UI.timeline); applyTl(); renderTimeline(); };
+  applyTl();
   setupBrush(); render();
 }
 main();
